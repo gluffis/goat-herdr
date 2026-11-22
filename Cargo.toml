@@ -97,3 +97,14 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# Maximum runtime speed and a small binary. Unwinding stays on because herdr
+# recovers from some panics with catch_unwind.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.release.package.ghostty-vt]
+opt-level = 3

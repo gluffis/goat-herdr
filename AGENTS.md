@@ -185,9 +185,7 @@ Before validating a fix on Windows, sync or apply the Linux worktree changes
 into `C:\work\repo`, then run the needed Windows build or test commands there.
 Reuse the shared Rust caches under `C:\Users\herdr\.cargo` and
 `C:\Users\herdr\.rustup`. Do not use WSL on the VM. The VM may have a newer
-Zig on `PATH`; Herdr currently requires Zig 0.16.0, so set
-`$env:ZIG = "C:\Users\herdr\zig-0.16.0\zig.exe"` before running Cargo commands
-that build the vendored libghostty-vt.
+Zig on `PATH`; Herdr no longer builds any Zig code, so it can be ignored.
 
 After validation, leave `C:\work\repo` clean. Remove temporary files and delete
 `C:\work\repo\target` when disk space is tight, but keep the shared Cargo and
@@ -204,15 +202,17 @@ Validate agent-specific detection behavior with live smoke tests through the man
 
 `distribution/agent-detection/` is the remotely published catalog for released clients. Keep changes for already released agents aligned with their bundled manifests unless the validator records an exact compatibility exception. A newly bundled agent that current stable clients cannot identify may remain unpublished behind an exact version-and-digest exception, but it must be added to the catalog and the exception removed before the first stable release that ships it. `just release-docs-check` enforces that no unpublished exceptions remain.
 
-## Vendored libghostty-vt
+## Terminal engine
 
-`vendor/libghostty-vt.vendor.json` records the upstream source commit currently vendored.
+`crates/ghostty-vt` is a pure-Rust terminal engine (parser, grid, scrollback,
+key/mouse encoders, text export). It keeps the public API of the former
+libghostty-vt binding, so the app imports it unchanged as `crate::ghostty`.
+No Zig or C toolchain is needed. Behavior that herdr depends on was ported from
+upstream Ghostty and is pinned by the crate tests and the app's terminal tests;
+when changing parsing, reflow, or reply formats, run both.
 
-Local patches on top of the vendored source must be tracked in `vendor/libghostty-vt.patches.md` and stored as patch files under `vendor/patches/libghostty-vt/`. Each entry should say why the patch exists, the Herdr issue, upstream PR/discussion, vendored base commit, touched files, verification, and the exact removal condition.
-
-When updating libghostty-vt, check every active patch in `vendor/libghostty-vt.patches.md`. If the new upstream commit contains the fix, remove the local patch and index entry, then rerun the listed verification. If not, reapply the patch on top of the new vendored source.
-
-`just check` runs maintenance tests that verify local libghostty-vt patch files are listed in the index and reverse-apply cleanly against the vendored tree. Do not leave a patch file untracked or an indexed patch unapplied.
+Kitty graphics are not implemented yet: uploads are parsed and discarded, and
+the kitty tests in the crate are `#[ignore]`d until that phase lands.
 
 ## Docs
 

@@ -748,6 +748,8 @@ dependencies = [
  "libc",
  "png",
  "tracing",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

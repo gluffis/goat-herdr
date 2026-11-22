@@ -1,6 +1,5 @@
 /target
 node_modules/
-/vendor/libghostty-vt/zig-pkg/
 __pycache__/
 *.pyc
 *.swp
@@ -26,3 +25,4 @@ __pycache__/
 
 /.wrangler/
 **/.wrangler/
+/dist/
