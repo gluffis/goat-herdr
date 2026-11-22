@@ -1,30 +1,20 @@
-# herdr
-
+# goat-herdr
 
 <p align="center">
   <img src="assets/logo.png" alt="herdr" width="100" />
 </p>
 
 <p align="center">
-  <a href="https://herdr.dev">herdr.dev</a> · <a href="#install">install</a> · <a href="https://herdr.dev/docs/quick-start/">quick start</a> · <a href="https://herdr.dev/docs/">docs</a>
-</p>
-
-<p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a>
+  <a href="#install">install</a> · <a href="#whats-different-in-this-fork">what's different</a> · <a href="#todo">todo</a> · <a href="https://herdr.dev/docs/">docs</a> · <a href="https://github.com/herdrdev/herdr">upstream herdr</a>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-666666?labelColor=333333" alt="Apache 2.0 license" /></a>
-  <a href="https://github.com/herdrdev/herdr/releases"><img src="https://img.shields.io/github/downloads/herdrdev/herdr/total?labelColor=333333&color=666666" alt="total GitHub release downloads" /></a>
-  <a href="https://github.com/herdrdev/herdr/stargazers"><img src="https://img.shields.io/github/stars/herdrdev/herdr?labelColor=333333&color=666666&logo=github" alt="GitHub stars" /></a>
-  <a href="https://github.com/herdrdev/herdr/releases/latest"><img src="https://img.shields.io/github/v/release/herdrdev/herdr?label=release&labelColor=333333&color=666666" alt="latest stable release" /></a>
-  <a href="https://formulae.brew.sh/formula/herdr"><img src="https://img.shields.io/homebrew/v/herdr?label=homebrew&labelColor=333333&color=666666" alt="Homebrew version" /></a>
-  <a href="https://x.com/herdrdev"><img src="https://img.shields.io/badge/follow-%40herdrdev-000000?logo=x&logoColor=white" alt="follow @herdrdev on X" /></a>
 </p>
 
 ---
 
-https://github.com/user-attachments/assets/043ec09f-4bdd-41d5-aee0-8fda6b83e267
+goat-herdr is a fork of [herdr](https://github.com/herdrdev/herdr), the terminal runtime for coding agents. It builds from Rust alone (no Zig toolchain) and ships as a Debian package.
 
 **the runtime your coding agents live on.**
 
@@ -39,13 +29,72 @@ https://github.com/user-attachments/assets/043ec09f-4bdd-41d5-aee0-8fda6b83e267
 
 ---
 
+## what's different in this fork
+
+- **pure-Rust terminal engine.** Upstream herdr builds its terminal emulator from the vendored Zig library libghostty-vt. This fork replaces it with a Rust engine in [`crates/ghostty-vt`](crates/ghostty-vt) with the same API: VT parser, grid, scrollback, reflow, text export, and key/mouse encoding ported from Ghostty. Building needs only Rust and a C linker.
+- **tuned for speed and memory.** 8-byte cells, shared style and hyperlink tables, render updates that copy only changed rows, and idle-time scrollback compaction (about 2.5× smaller). The release profile uses fat LTO with one codegen unit.
+- **Debian packages.** [`packaging/debian/build-deb.sh`](packaging/debian/build-deb.sh) builds a binary `.deb` for the host architecture, with shell completions for bash, zsh, and fish.
+- **no self-update for package installs.** When herdr is installed from the `.deb`, `herdr update` and the background update check are off. Upstream releases are a different build, so upgrade by installing a newer package.
+- **English and Japanese docs only.** The Simplified Chinese translations were removed.
+
+**Tested on:** Debian 13 (trixie) amd64 and arm64 (Raspberry Pi 5), and macOS on Apple Silicon.
+
+## todo
+
+Things upstream herdr (via libghostty-vt) supports that this build skipped or simplified.
+
+**Missing features**
+
+- [ ] **Kitty graphics protocol.** Inline images in panes: image upload (direct, file, temp file, shared memory), PNG decoding, placements, Unicode placeholders, and passing image files through to clients. Uploads are currently parsed and discarded. 14 app tests and 7 engine tests fail or are ignored until this lands.
+- [ ] **Prompt redraw on resize.** With OSC 133 shell integration, Ghostty clears prompt lines on resize when the shell redraws its prompt. This build only records which rows are prompts.
+- [ ] **Protected cells.** DECSCA, plus erase commands (DECSED/DECSEL) that leave protected cells alone.
+- [ ] **Reverse wrap (DEC modes 45 and 1045).** The modes can be set, but Backspace never wraps to the previous line.
+- [ ] **tmux control mode.** The DCS tmux protocol is not parsed.
+- [ ] **Window title stack.** Push and pop title (`CSI 22/23 t`) are ignored. Herdr reads titles from the raw output stream, so titles still work.
+- [ ] **X11 color names.** OSC 4/10/11/12 accept only `rgb:` and `#` color specs, not names like `red`.
+- [ ] **Full DECRQSS replies.** The SGR query always answers `0m` instead of the current attributes. Only `m`, `r`, and ` q` are answered.
+- [ ] **Hyperlink IDs.** OSC 8 links are grouped by URI only; the `id=` parameter is ignored.
+- [ ] **132-column mode (DECCOLM).** Only the screen clear is emulated; the width does not change.
+- [ ] **Mode 2033 (report visibility).** The mode can be set but nothing is reported.
+
+**Simplified behavior**
+
+- [ ] **Unicode tables.** Character widths and grapheme breaks come from the `unicode-width` and `unicode-segmentation` crates instead of Ghostty's generated tables, with a few overrides (halfwidth voiced marks). Rare emoji and variation-selector cases may measure differently.
+- [ ] **Scrollback compression.** Ghostty compresses cold scrollback pages; this build only trims rows to their content. Real block compression would cut memory further.
+- [ ] **Scrollback byte budget.** Rows are counted at their real size, so the same limit holds more lines than upstream. A floor of two "pages" of history is kept to match upstream's minimum.
+
+**Platform and tooling**
+
+- [ ] **Windows.** Not built or tested. `track_row` (used by the Windows recent-output fallback) is a simplified stub, and `scripts/windows_cross.py`, `CONTRIBUTING.md`, and the Windows section of `AGENTS.md` still mention Zig.
+- [ ] **Performance comparison.** No benchmark against the Zig build yet (`just bench-render-scale`, `just bench-release-smoke`).
+- [ ] **Live agent detection smoke tests.** Not yet run against real agents with this engine.
+- [ ] **Docs build checks.** `versions.mjs check` and the Bun docs tests have not been run (they need Node and Bun).
+
+**Tests changed for this build**
+
+- Two scrollback tests (`max_scrollback_limit_bytes_retains_more_history_for_larger_limits`, `deep_scrollback_resize_preserves_unicode_and_hyperlinks`) were scaled up because compact rows fit more history in the same byte budget.
+- `tests/support/terminal_screen.rs` and the word-selection budget test now use the Rust engine instead of the old C API.
+- Tests that only exercised the C binding (build info, raw clipboard callbacks, native source callbacks, PNG forwarding) were removed.
+
 ## install
 
+### Debian package
+
+Build the package on the Debian machine you're installing on (amd64 or arm64):
+
 ```bash
-curl -fsSL https://herdr.dev/install.sh | sh
+packaging/debian/build-deb.sh
+sudo apt install ./target/debian/herdr_*.deb
 ```
 
-or `brew install herdr` · `mise use -g herdr` · windows: `powershell -ExecutionPolicy Bypass -c "irm https://herdr.dev/install.ps1 | iex"` · [endpoint-protected Windows](https://herdr.dev/docs/windows-beta/) · [binaries](https://github.com/herdrdev/herdr/releases)
+The package installs `/usr/bin/herdr` and depends only on `libc6` and `libgcc-s1`. Remove it with `sudo apt purge herdr`.
+
+### from source
+
+```bash
+cargo build --release
+./target/release/herdr
+```
 
 then start it where the work lives:
 
@@ -57,29 +106,29 @@ run your agents, split panes, walk away. `ctrl+b q` detaches, `herdr` reattaches
 
 ## docs
 
-everything lives at [herdr.dev/docs](https://herdr.dev/docs/): [quick start](https://herdr.dev/docs/quick-start/) · [concepts](https://herdr.dev/docs/concepts/) · [supported agents](https://herdr.dev/docs/agents/) · [keyboard](https://herdr.dev/docs/keyboard/) · [configuration](https://herdr.dev/docs/configuration/) · [session state](https://herdr.dev/docs/session-state/) · [connecting machines](https://herdr.dev/docs/connecting-machines/) · [remote](https://herdr.dev/docs/persistence-remote/) · [integrations](https://herdr.dev/docs/integrations/) · [add herdr support to your agent](https://herdr.dev/docs/add-herdr-support/) · [plugins](https://herdr.dev/docs/plugins/) · [socket api](https://herdr.dev/docs/socket-api/)
+Usage is the same as upstream herdr, so the upstream documentation applies: [quick start](https://herdr.dev/docs/quick-start/) · [concepts](https://herdr.dev/docs/concepts/) · [supported agents](https://herdr.dev/docs/agents/) · [keyboard](https://herdr.dev/docs/keyboard/) · [configuration](https://herdr.dev/docs/configuration/) · [session state](https://herdr.dev/docs/session-state/) · [connecting machines](https://herdr.dev/docs/connecting-machines/) · [remote](https://herdr.dev/docs/persistence-remote/) · [integrations](https://herdr.dev/docs/integrations/) · [add herdr support to your agent](https://herdr.dev/docs/add-herdr-support/) · [plugins](https://herdr.dev/docs/plugins/) · [socket api](https://herdr.dev/docs/socket-api/)
 
-## thanks
-
-every past sponsor and backer is listed in [SPONSORS.md](./SPONSORS.md) — thank you 🐑
-
-enterprise / partnership: hey@herdr.dev
-
-## agent instructions
-
-if you are an ai agent helping with this repository, read [`AGENTS.md`](./AGENTS.md) before making changes and read [`CONTRIBUTING.md`](./CONTRIBUTING.md) before opening issues or PRs.
+Where this fork behaves differently, this README takes precedence.
 
 ## development
 
+Requirements: [rustup](https://rustup.rs) (the pinned toolchain in `rust-toolchain.toml` installs automatically) and a C linker (`build-essential` on Debian). No Zig.
+
 ```bash
-git clone https://github.com/herdrdev/herdr
-cd herdr
+git clone git@github.com:gluffis/goat-herdr.git
+cd goat-herdr
 cargo build --release
 
 just test        # unit tests
 just check       # formatting, tests, and maintenance checks
 ```
 
+If you are an AI agent working on this repository, read [`AGENTS.md`](./AGENTS.md) before making changes.
+
+## credits
+
+goat-herdr is built on [herdr](https://github.com/herdrdev/herdr) by its authors and contributors. The terminal engine ports behavior from [Ghostty](https://github.com/ghostty-org/ghostty). Upstream's past sponsors and backers are listed in [SPONSORS.md](./SPONSORS.md).
+
 ## license
 
-Herdr is licensed under the [Apache License 2.0](LICENSE).
+Licensed under the [Apache License 2.0](LICENSE), like upstream herdr.
