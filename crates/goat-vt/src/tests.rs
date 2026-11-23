@@ -1746,3 +1746,110 @@ fn leaving_1047_from_the_alt_screen_drops_the_pending_wrap() {
         (9, 0)
     );
 }
+
+/// Whether each cell of the first row has a background color.
+fn first_row_backgrounds(terminal: &Terminal) -> Vec<bool> {
+    let mut render_state = RenderState::new().unwrap();
+    render_state.update(terminal).unwrap();
+    let mut row_iterator = RowIterator::new().unwrap();
+    let mut rows = render_state
+        .populate_row_iterator(&mut row_iterator)
+        .unwrap();
+    let mut row_cells = RowCells::new().unwrap();
+    assert!(rows.next());
+    let mut cells = rows.populate_cells(&mut row_cells).unwrap();
+    let mut backgrounds = Vec::new();
+    while cells.next() {
+        let bg = cells
+            .content_bg_color()
+            .unwrap()
+            .or(cells.style().unwrap().bg_color);
+        backgrounds.push(bg.is_some());
+    }
+    backgrounds
+}
+
+#[test]
+fn resize_tracks_the_cursors_and_resets_them_when_they_leave_the_screen() {
+    // A row shrink that pushes the cursor row into history homes the cursor.
+    let mut terminal = Terminal::new(80, 12, 1000).unwrap();
+    terminal.write(b"\x1b[5Bo\x1b[1;5HX");
+    terminal.resize(80, 3, 8, 16).unwrap();
+    assert_eq!(cursor_of(&terminal), (0, 0));
+    // The saved cursor reflows; past the content it stays on its row.
+    let mut terminal = Terminal::new(20, 3, 1000).unwrap();
+    terminal.write(b"0123456789abcdef\x1b7\x1b[H");
+    terminal.resize(10, 3, 8, 16).unwrap();
+    terminal.write(b"\x1b8");
+    assert_eq!(cursor_of(&terminal), (9, 0));
+}
+
+#[test]
+fn ed_22_on_the_alt_screen_scrolls_the_cursor_row_away() {
+    assert_eq!(cursor_after(20, 3, b"\x1b[?1049ha\x1b[22Jb"), (1, 0));
+}
+
+#[test]
+fn moving_or_unwrapping_a_row_drops_its_spacer_head() {
+    // SD moves the row; ECH and DCH end its soft wrap.
+    for edit in ["\x1b[T", "\x1b[H\x1b[X", "\x1b[H\x1b[P"] {
+        let mut terminal = Terminal::new(10, 4, 0).unwrap();
+        terminal.write(format!("abcdefghi👽{edit}").as_bytes());
+        let row = if edit == "\x1b[T" { 1 } else { 0 };
+        assert!(
+            row_cells(&terminal, row)
+                .iter()
+                .all(|(w, _)| *w != CellWide::SpacerHead),
+            "{edit:?}"
+        );
+    }
+}
+
+#[test]
+fn widths_follow_ghostty_tables() {
+    // Line/paragraph separators are zero width, the two- and three-em dashes
+    // wide, prepended concatenation marks narrow.
+    assert_eq!(cursor_after(10, 2, "a\u{2028}b".as_bytes()), (2, 0));
+    assert_eq!(cursor_after(10, 2, "a\u{2E3A}b".as_bytes()), (4, 0));
+    assert_eq!(cursor_after(10, 2, "a\u{0605}b".as_bytes()), (3, 0));
+    // C1 controls that arrive UTF-8 encoded are ignored.
+    assert_eq!(cursor_after(10, 2, "a\u{85}b".as_bytes()), (2, 0));
+}
+
+#[test]
+fn growing_columns_without_reflow_drops_soft_wraps() {
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write("abcdefghi漢\x1b[?7l".as_bytes());
+    terminal.resize(20, 3, 8, 16).unwrap();
+    let rows = active_rows(&terminal);
+    assert!(!rows[0].1 && !rows[1].2);
+    assert_eq!(row_cells(&terminal, 0)[9].0, CellWide::Narrow);
+}
+
+#[test]
+fn insert_lines_outside_the_left_right_margins_is_ignored() {
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write("\x1b[?69h#\u{fe0f}\x1b[2s\x1b[L".as_bytes());
+    assert_eq!(row_cells(&terminal, 0)[0].0, CellWide::Wide);
+    assert_eq!(row_cells(&terminal, 0)[1].0, CellWide::SpacerTail);
+}
+
+#[test]
+fn edits_and_alt_screen_clears_use_the_background_color() {
+    let mut terminal = Terminal::new(10, 2, 0).unwrap();
+    terminal.write("漢\r\x1b[42m\x1b[P".as_bytes());
+    assert!(first_row_backgrounds(&terminal)[0]);
+    let mut terminal = Terminal::new(20, 3, 0).unwrap();
+    terminal.write(b"\x1b[?47h\x1b[42m\x1b[?1049h");
+    assert!(first_row_backgrounds(&terminal)[0]);
+}
+
+#[test]
+fn each_screen_keeps_its_cursor_shape_across_1049() {
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"\x1b[?47h\x1b[5 q\x1b[?1049l");
+    assert_eq!(
+        render_cursor(&terminal).visual_style,
+        CursorVisualStyle::Block
+    );
+}
