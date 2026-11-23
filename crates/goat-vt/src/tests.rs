@@ -1015,3 +1015,219 @@ fn bench_throughput_and_memory() {
         t.scrollback_rows().unwrap()
     );
 }
+
+// ---------------------------------------------------------------------------
+// Behaviors pinned against upstream libghostty-vt with the Phase 0 differential
+// oracle (.local/oracle). Each test names the oracle repro it covers.
+
+/// Active-screen rows as (text, soft_wrapped, wrap_continuation).
+fn active_rows(terminal: &Terminal) -> Vec<(String, bool, bool)> {
+    let rows = terminal.screen_text_rows().unwrap();
+    let active = terminal.rows().unwrap() as usize;
+    rows[rows.len() - active..]
+        .iter()
+        .map(|row| {
+            let text: String = row
+                .cells
+                .iter()
+                .flat_map(|c| c.graphemes.iter().copied())
+                .filter_map(char::from_u32)
+                .collect();
+            (
+                text.trim_end().to_owned(),
+                row.soft_wrapped,
+                row.wrap_continuation,
+            )
+        })
+        .collect()
+}
+
+fn render_cursor(terminal: &Terminal) -> RenderCursor {
+    let mut state = RenderState::new().unwrap();
+    state.update(terminal).unwrap();
+    state.cursor().unwrap()
+}
+
+fn replies_for(input: &[u8]) -> Vec<Vec<u8>> {
+    let mut terminal = Terminal::new(20, 4, 0).unwrap();
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let sink = replies.clone();
+    terminal
+        .set_write_pty_callback(move |bytes| sink.lock().unwrap().push(bytes.to_vec()))
+        .unwrap();
+    terminal.write(input);
+    let out = replies.lock().unwrap().clone();
+    out
+}
+
+#[test]
+fn backspace_from_pending_wrap_moves_one_column_left() {
+    // F01
+    let mut terminal = Terminal::new(10, 2, 0).unwrap();
+    terminal.write(b"0123456789\x08X");
+    assert_eq!(active_rows(&terminal)[0].0, "01234567X9");
+}
+
+#[test]
+fn prompt_start_mark_begins_a_fresh_line() {
+    // F02: OSC 133 A, N and L do a fresh line; other marks don't move.
+    let mut terminal = Terminal::new(10, 4, 0).unwrap();
+    terminal.write(b"abc\x1b]133;A\x07$ ");
+    assert_eq!(terminal.cursor_y().unwrap(), 1);
+    assert_eq!(active_rows(&terminal)[1].0, "$");
+
+    let mut terminal = Terminal::new(10, 4, 0).unwrap();
+    terminal.write(b"\x1b]133;A\x07$ ");
+    assert_eq!(terminal.cursor_y().unwrap(), 0);
+
+    let mut terminal = Terminal::new(10, 4, 0).unwrap();
+    terminal.write(b"abc\x1b]133;B\x07");
+    assert_eq!(terminal.cursor_y().unwrap(), 0);
+
+    // A pending wrap counts as not being at column 0, and is a hard break.
+    let mut terminal = Terminal::new(10, 4, 0).unwrap();
+    terminal.write(b"0123456789\x1b]133;A\x07X");
+    let rows = active_rows(&terminal);
+    assert_eq!(rows[1].0, "X");
+    assert!(!rows[0].1 && !rows[1].2);
+}
+
+#[test]
+fn scroll_up_from_top_anchored_region_feeds_scrollback() {
+    // F03: CSI S on the full screen keeps the scrolled rows in history.
+    let mut terminal = Terminal::new(10, 3, 1 << 20).unwrap();
+    terminal.write(b"a\r\nb\r\nc\x1b[S");
+    assert_eq!(terminal.scrollback_rows().unwrap(), 1);
+
+    // A full-width region at the top row also feeds history; rows below stay.
+    let mut terminal = Terminal::new(10, 6, 1 << 20).unwrap();
+    terminal.write(b"\x1b[6;1Hbelow\x1b[1;4r\x1b[1;1H1\r\n2\r\n3\r\n4\n\n");
+    assert_eq!(terminal.scrollback_rows().unwrap(), 2);
+    assert_eq!(active_rows(&terminal)[5].0, "below");
+
+    // A region below the top row discards.
+    let mut terminal = Terminal::new(10, 6, 1 << 20).unwrap();
+    terminal.write(b"\x1b[2;5r\x1b[2;1Hx\x1b[S");
+    assert_eq!(terminal.scrollback_rows().unwrap(), 0);
+}
+
+#[test]
+fn cursor_style_zero_is_a_steady_block() {
+    // F04
+    let mut terminal = Terminal::new(10, 2, 0).unwrap();
+    terminal.write(b"\x1b[5 q\x1b[0 q");
+    let cursor = render_cursor(&terminal);
+    assert_eq!(cursor.visual_style, CursorVisualStyle::Block);
+    assert!(!cursor.blinking);
+}
+
+#[test]
+fn reflowing_column_shrink_appends_rows_instead_of_pulling_history() {
+    // F17
+    let mut terminal = Terminal::new(10, 3, 1 << 20).unwrap();
+    terminal.write(b"1\r\n2\r\n3\r\n4\r\n5");
+    terminal.resize(8, 6, 8, 16).unwrap();
+    assert_eq!(terminal.scrollback_rows().unwrap(), 2);
+    assert_eq!(terminal.cursor_y().unwrap(), 2);
+
+    // Growing columns (or keeping them) still pulls history back into view.
+    let mut terminal = Terminal::new(10, 3, 1 << 20).unwrap();
+    terminal.write(b"1\r\n2\r\n3\r\n4\r\n5");
+    terminal.resize(12, 6, 8, 16).unwrap();
+    assert_eq!(terminal.scrollback_rows().unwrap(), 0);
+    assert_eq!(terminal.cursor_y().unwrap(), 4);
+}
+
+#[test]
+fn shifting_lines_clears_wrap_flags_but_index_scrolling_keeps_them() {
+    // F19: IL, DL, SD and reverse index clear the moved rows' wrap state.
+    for input in [
+        &b"abcdefghijklmn\x1b[1;1H\x1b[L"[..],
+        b"x\r\nabcdefghijklmn\x1b[1;1H\x1b[M",
+        b"abcdefghijklmn\x1b[T",
+        b"abcdefghijklmn\x1b[H\x1bM",
+    ] {
+        let terminal = {
+            let mut t = Terminal::new(10, 6, 0).unwrap();
+            t.write(input);
+            t
+        };
+        assert!(
+            active_rows(&terminal).iter().all(|(_, w, c)| !w && !c),
+            "{:?}",
+            String::from_utf8_lossy(input)
+        );
+    }
+    // Rows that don't move keep their flags.
+    let mut terminal = Terminal::new(10, 6, 0).unwrap();
+    terminal.write(b"abcdefghijklmn\x1b[2;1H\x1b[L");
+    let rows = active_rows(&terminal);
+    assert!(rows[0].1);
+    assert!(!rows[2].2);
+
+    // LF scrolling inside a region keeps them.
+    let mut terminal = Terminal::new(10, 6, 0).unwrap();
+    terminal.write(b"\x1b[2;5r\x1b[2;1Habcdefghijklmnopqrstuvw\r\n\n\n");
+    assert!(active_rows(&terminal)[1].2);
+}
+
+#[test]
+fn erasing_through_the_row_end_ends_the_soft_wrap() {
+    // EL 0/2, ECH and DCH unwrap the row and the next row's continuation.
+    for erase in [&b"\x1b[K"[..], b"\x1b[2K", b"\x1b[3X", b"\x1b[2P"] {
+        let mut terminal = Terminal::new(10, 4, 0).unwrap();
+        terminal.write(b"abcdefghijklmnopqrstuvwxyz\x1b[A\x1b[3G");
+        terminal.write(erase);
+        let rows = active_rows(&terminal);
+        assert!(rows[0].1, "{:?}", String::from_utf8_lossy(erase));
+        assert!(
+            !rows[1].1 && !rows[2].2,
+            "{:?}",
+            String::from_utf8_lossy(erase)
+        );
+    }
+    // EL 1 and ICH keep the wrap.
+    for edit in [&b"\x1b[1K"[..], b"\x1b[2@"] {
+        let mut terminal = Terminal::new(10, 4, 0).unwrap();
+        terminal.write(b"abcdefghijklmnopqrstuvwxyz\x1b[A\x1b[3G");
+        terminal.write(edit);
+        let rows = active_rows(&terminal);
+        assert!(
+            rows[1].1 && rows[2].2,
+            "{:?}",
+            String::from_utf8_lossy(edit)
+        );
+    }
+}
+
+#[test]
+fn csi_parameters_after_an_intermediate_are_ignored() {
+    let mut terminal = Terminal::new(10, 2, 0).unwrap();
+    let before = render_cursor(&terminal);
+    terminal.write(b"\x1b[ 5q");
+    assert_eq!(render_cursor(&terminal), before);
+}
+
+#[test]
+fn device_attribute_and_mode_queries_match_ghostty() {
+    // F05: DA1 answers whatever its parameters are.
+    for query in [&b"\x1b[c"[..], b"\x1b[0c", b"\x1b[4c", b"\x1b[0;1c"] {
+        assert_eq!(replies_for(query), vec![b"\x1b[?62;22c".to_vec()]);
+    }
+    // F06: DECRQM answers only the DEC form with exactly one parameter.
+    assert_eq!(
+        replies_for(b"\x1b[?2004$p"),
+        vec![b"\x1b[?2004;2$y".to_vec()]
+    );
+    assert_eq!(
+        replies_for(b"\x1b[?9999$p"),
+        vec![b"\x1b[?9999;0$y".to_vec()]
+    );
+    for query in [&b"\x1b[$p"[..], b"\x1b[?$p", b"\x1b[4$p", b"\x1b[?1;2$p"] {
+        assert!(
+            replies_for(query).is_empty(),
+            "{:?}",
+            String::from_utf8_lossy(query)
+        );
+    }
+}

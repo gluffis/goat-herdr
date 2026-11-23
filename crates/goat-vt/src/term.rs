@@ -1033,6 +1033,8 @@ impl Term {
 
     fn csi_byte(&mut self, b: u8) {
         match b {
+            // Parameter bytes after an intermediate make the sequence invalid.
+            b'0'..=b';' if self.ni > 0 => self.st = St::CsiIgnore,
             b'0'..=b'9' => {
                 let p = &mut self.params[self.np];
                 *p = p.saturating_mul(10).saturating_add((b - b'0') as u16);
@@ -1108,14 +1110,8 @@ impl Term {
     fn control(&mut self, b: u8) {
         match b {
             0x07 => self.bell = self.bell.saturating_add(1),
-            0x08 => {
-                let c = &mut cur!(self);
-                if c.pending {
-                    c.pending = false;
-                } else if c.x > 0 {
-                    c.x -= 1;
-                }
-            }
+            // From a pending wrap, BS still moves one column left (Ghostty).
+            0x08 => self.cursor_left(1),
             0x09 => self.tab(1),
             0x0a..=0x0c => {
                 self.index();
@@ -1544,19 +1540,23 @@ impl Term {
         Row::new(self.cols as usize, fill, self.ver)
     }
 
-    /// Scroll the scroll region up by n (content moves up), pushing into history when allowed.
+    /// Scroll the scroll region up by n (content moves up). A full-width region
+    /// starting at the top row pushes into history even when its bottom margin
+    /// is above the last row; rows below the region stay put (as Ghostty).
     pub fn scroll_up(&mut self, n: u16) {
         let n = n.min(self.bot - self.top + 1);
-        if self.top == 0 && self.bot == self.rows - 1 && self.full_width() {
+        if self.top == 0 && self.full_width() {
             for _ in 0..n {
-                self.push_line();
+                self.push_line(self.bot);
             }
             return;
         }
-        self.delete_lines_at(self.top, n);
+        self.delete_lines_at(self.top, n, false);
     }
 
-    fn push_line(&mut self) {
+    /// Move the top active row into history (primary screen) and insert a blank
+    /// row below active row `bot`. Row flags travel with their rows.
+    fn push_line(&mut self, bot: u16) {
         let rows = self.rows as usize;
         let cols = self.cols as usize;
         let fill = self.blank_cell();
@@ -1570,18 +1570,16 @@ impl Term {
             r.ver = v;
             r
         };
-        if self.alt {
-            let r = self.scr[1].lines.pop_front().unwrap_or_default();
-            self.scr[1].lines.push_back(recycle(r));
+        let bot = bot as usize;
+        if self.alt || self.max_bytes == 0 {
+            // No history: recycle the top row's buffer.
+            let s = &mut self.scr[self.alt as usize];
+            let base = s.lines.len() - rows;
+            let r = s.lines.remove(base).unwrap_or_default();
+            s.lines.insert(base + bot, recycle(r));
             return;
         }
         let s = &mut self.scr[0];
-        if self.max_bytes == 0 {
-            // No history: recycle the top row's buffer.
-            let r = s.lines.pop_front().unwrap_or_default();
-            s.lines.push_back(recycle(r));
-            return;
-        }
         // The top active row becomes history. It is compacted later, when idle.
         let hi = s.lines.len() - rows;
         self.hist_bytes += s.lines[hi].bytes();
@@ -1600,7 +1598,9 @@ impl Term {
             Some(r) => recycle(r),
             None => Row::new(cols, fill, v),
         };
-        s.lines.push_back(row);
+        // Inserting below the region makes the old top active row history.
+        let at = s.lines.len() - rows + bot + 1;
+        s.lines.insert(at, row);
     }
 
     /// Compact up to `budget` cold scrollback rows. Returns true when no
@@ -1621,12 +1621,18 @@ impl Term {
         end >= base
     }
 
-    fn delete_lines_at(&mut self, y: u16, n: u16) {
+    /// Delete n lines at active row y within the scroll region. With
+    /// `clear_wrap`, the rows that shift up lose their wrap and continuation
+    /// flags (DL, CSI S below the top row); index scrolling keeps them.
+    fn delete_lines_at(&mut self, y: u16, n: u16, clear_wrap: bool) {
         let n = n.min(self.bot - y + 1);
         if n == 0 {
             return;
         }
         let rows = self.rows as usize;
+        if clear_wrap {
+            self.clear_wrap_flags(y + n, self.bot);
+        }
         if self.full_width() {
             for _ in 0..n {
                 let r = self.new_row();
@@ -1652,12 +1658,40 @@ impl Term {
         }
     }
 
+    /// End a soft wrap at active row y: the row loses its wrap flag and the
+    /// next row its continuation flag (EL 0/2, ECH, DCH in Ghostty).
+    fn unwrap_row(&mut self, y: u16) {
+        // Only touch rows whose flags change: arow() marks the row dirty, and
+        // EL runs constantly in TUIs.
+        if self.arow_ro(y).flags & RF_WRAP != 0 {
+            self.arow(y).flags &= !RF_WRAP;
+        }
+        if y + 1 < self.rows && self.arow_ro(y + 1).flags & RF_CONT != 0 {
+            self.arow(y + 1).flags &= !RF_CONT;
+        }
+    }
+
+    /// Clear wrap and continuation flags on active rows a..=b.
+    fn clear_wrap_flags(&mut self, a: u16, b: u16) {
+        for y in a..=b.min(self.rows - 1) {
+            if self.arow_ro(y).flags & (RF_WRAP | RF_CONT) != 0 {
+                self.arow(y).flags &= !(RF_WRAP | RF_CONT);
+            }
+        }
+    }
+
+    /// Insert n blank lines at active row y within the scroll region (IL, SD,
+    /// reverse index). Rows that shift down lose their wrap and continuation
+    /// flags, as in Ghostty.
     fn scroll_down_region(&mut self, y: u16, n: u16) {
         let n = n.min(self.bot - y + 1);
         if n == 0 {
             return;
         }
         let rows = self.rows as usize;
+        if y + n <= self.bot {
+            self.clear_wrap_flags(y, self.bot - n);
+        }
         if self.full_width() {
             for _ in 0..n {
                 let r = self.new_row();
@@ -1772,6 +1806,7 @@ impl Term {
         if cu.x < self.left || cu.x > self.right {
             return;
         }
+        self.unwrap_row(cu.y);
         let x = cu.x as usize;
         let rr = self.right as usize + 1;
         let n = (n as usize).min(rr - x);
@@ -1825,12 +1860,12 @@ impl Term {
         match mode {
             0 => {
                 self.clear_cells(cu.y, cu.x as usize, cols, fill);
-                self.arow(cu.y).flags &= !RF_WRAP;
+                self.unwrap_row(cu.y);
             }
             1 => self.clear_cells(cu.y, 0, cu.x as usize + 1, fill),
             2 => {
                 self.clear_cells(cu.y, 0, cols, fill);
-                self.arow(cu.y).flags &= !RF_WRAP;
+                self.unwrap_row(cu.y);
             }
             _ => {}
         }
@@ -1896,7 +1931,7 @@ impl Term {
         }
         if let Some(l) = last {
             for _ in 0..=l {
-                self.push_line();
+                self.push_line(self.rows - 1);
             }
         }
     }
@@ -2303,18 +2338,25 @@ impl Term {
             (0, 0, b'M') => {
                 let y = cur!(self).y;
                 if y >= self.top && y <= self.bot {
-                    self.delete_lines_at(y, self.p(0, 1));
+                    self.delete_lines_at(y, self.p(0, 1), true);
                     self.cr_margin();
                 }
             }
             (0, 0, b'P') => self.delete_chars(self.p(0, 1)),
-            (0, 0, b'S') => self.delete_lines_at(self.top, self.p(0, 1)),
+            (0, 0, b'S') => {
+                if self.top == 0 && self.full_width() {
+                    self.scroll_up(self.p(0, 1));
+                } else {
+                    self.delete_lines_at(self.top, self.p(0, 1), true);
+                }
+            }
             (0, 0, b'T') => self.scroll_down_region(self.top, self.p(0, 1)),
             (0, 0, b'X') => {
                 let cu = cur!(self);
                 let fill = self.blank_cell();
                 let n = self.p(0, 1) as usize;
                 self.clear_cells(cu.y, cu.x as usize, cu.x as usize + n, fill);
+                self.unwrap_row(cu.y);
                 cur!(self).pending = false;
             }
             (0, 0, b'Z') => self.back_tab(self.p(0, 1)),
@@ -2326,11 +2368,8 @@ impl Term {
                     }
                 }
             }
-            (0, 0, b'c') => {
-                if self.praw(0) == 0 {
-                    self.reply("\x1b[?62;22c");
-                }
-            }
+            // DA1 answers whatever its parameters are, as Ghostty does.
+            (0, 0, b'c') => self.reply("\x1b[?62;22c"),
             (b'>', 0, b'c') => self.reply("\x1b[>1;0;0c"),
             (b'=', 0, b'c') => self.reply("\x1bP!|00000000\x1b\\"),
             (0, 0, b'd') => {
@@ -2393,25 +2432,22 @@ impl Term {
                 }
                 _ => {}
             },
-            (0, b'$', b'p') | (b'?', b'$', b'p') => {
+            // DECRQM: like Ghostty, only the DEC form with exactly one
+            // parameter is answered; the ANSI form gets no reply.
+            (b'?', b'$', b'p') if self.np == 1 => {
                 let m = self.praw(0);
-                let st = match self.get_mode(m, pm == 0) {
+                let st = match self.get_mode(m, false) {
                     Some(true) => 1,
                     Some(false) => 2,
                     None => 0,
                 };
-                let s = if pm == b'?' {
-                    format!("\x1b[?{m};{st}$y")
-                } else {
-                    format!("\x1b[{m};{st}$y")
-                };
-                self.reply(&s);
+                self.reply(&format!("\x1b[?{m};{st}$y"));
             }
             (0, b'!', b'p') => self.soft_reset(),
             (0, b' ', b'q') => {
                 let v = self.praw(0);
                 let (style, blink) = match v {
-                    0 => (0, true),
+                    0 => (0, false),
                     1 => (0, true),
                     2 => (0, false),
                     3 => (2, true),
@@ -2792,6 +2828,12 @@ impl Term {
             }
             133 => {
                 let k = rest.first().copied().unwrap_or(0);
+                // A, N and L start on a fresh line (FinalTerm), as in Ghostty;
+                // a pending wrap counts as not being at column 0.
+                if matches!(k, b'A' | b'N' | b'L') && (cur!(self).x > 0 || cur!(self).pending) {
+                    self.cr();
+                    self.index();
+                }
                 let y = cur!(self).y;
                 match k {
                     b'A' | b'B' | b'P' => self.arow(y).flags |= RF_PROMPT,
@@ -3088,9 +3130,11 @@ fn resize_screen(
     let (c, or, r) = (cols as usize, old_rows as usize, rows as usize);
     if reflow && cols > old_cols {
         reflow_step(&mut out, c, or, &mut cx, &mut cy, ver);
-        resize_rows(&mut out, or, r, &mut cy, c, ver);
+        resize_rows(&mut out, or, r, &mut cy, c, true, ver);
     } else {
-        resize_rows(&mut out, or, r, &mut cy, old_cols as usize, ver);
+        // A reflowing column shrink appends new rows instead of pulling
+        // history back into view, as Ghostty does.
+        resize_rows(&mut out, or, r, &mut cy, old_cols as usize, !reflow, ver);
         if reflow {
             reflow_step(&mut out, c, r, &mut cx, &mut cy, ver);
         } else {
@@ -3137,6 +3181,7 @@ fn resize_rows(
     new_r: usize,
     cy: &mut usize,
     cols: usize,
+    pull_history: bool,
     ver: &mut u64,
 ) {
     while out.len() < old_r {
@@ -3150,7 +3195,7 @@ fn resize_rows(
             out.pop_back();
             max -= 1;
         }
-    } else if new_r > old_r && *cy + 1 < old_r {
+    } else if new_r > old_r && (*cy + 1 < old_r || !pull_history) {
         for _ in 0..new_r - old_r {
             *ver += 1;
             out.push_back(Row::new(cols, BLANK, *ver));
