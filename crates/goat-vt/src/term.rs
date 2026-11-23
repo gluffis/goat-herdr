@@ -1966,9 +1966,11 @@ impl Term {
             row.fit(cols);
         }
         let old = row.cells[x];
-        // A wide char at column 0 being replaced by something narrower.
-        let breaks_col0_wide = (old.wide() == W_WIDE && wide != W_WIDE && x == 0)
-            || (old.wide() == W_TAIL && wide != W_TAIL && x == 1);
+        // Ghostty: replacing either half of a wide char that starts in the
+        // first two columns may orphan a spacer head on the row above.
+        let breaks_col0_wide = x <= 1
+            && ((old.wide() == W_WIDE && wide != W_WIDE && x + 1 < cols)
+                || (old.wide() == W_TAIL && wide != W_TAIL));
         if old.wide() != wide && matches!(old.wide(), W_WIDE | W_TAIL) {
             // Splitting a wide char clears its other half with the
             // background color (BCE), as Ghostty does. Only this rare case
@@ -2008,9 +2010,8 @@ impl Term {
             .get(last)
             .is_some_and(|c| c.wide() == W_HEAD)
         {
-            let row = self.arow(y - 1);
-            row.cells[last] = BLANK;
-            row.clear_gr(last);
+            // Ghostty only turns the head narrow; its style stays.
+            self.arow(y - 1).cells[last].set_wide(W_NARROW);
         }
     }
 
@@ -2730,7 +2731,10 @@ impl Term {
                         self.switch_screen(true);
                     } else {
                         if self.alt {
+                            // The clear drops the pending wrap before the
+                            // cursor is copied to the primary screen.
                             self.clear_alt();
+                            cur!(self).pending = false;
                         }
                         self.switch_screen(false);
                     }
@@ -3823,10 +3827,12 @@ fn resize_screen(
             orig_cy,
             ver,
         );
-        resize_rows(&mut out, or, r, &mut cy, c, ver);
+        // Ghostty decides whether to pull history with the cursor row from
+        // before the reflow.
+        resize_rows(&mut out, or, r, &mut cy, orig_cy, c, ver);
     } else {
         let orig_cy = cy;
-        resize_rows(&mut out, or, r, &mut cy, old_cols as usize, ver);
+        resize_rows(&mut out, or, r, &mut cy, orig_cy, old_cols as usize, ver);
         if reflow {
             reflow_step(
                 &mut out,
@@ -3882,6 +3888,7 @@ fn resize_rows(
     old_r: usize,
     new_r: usize,
     cy: &mut usize,
+    orig_cy: usize,
     cols: usize,
     ver: &mut u64,
 ) {
@@ -3896,7 +3903,7 @@ fn resize_rows(
             out.pop_back();
             max -= 1;
         }
-    } else if new_r > old_r && *cy + 1 < old_r {
+    } else if new_r > old_r && orig_cy + 1 < old_r {
         // Growing with the cursor above the last row appends blank rows;
         // with it on the last row the screen extends into history (Ghostty).
         for _ in 0..new_r - old_r {
@@ -4033,9 +4040,13 @@ fn reflow_lines(
                     }
                 }
             }
+            // Ghostty skips a blank continuation row without ending the
+            // logical line, so the next row joins the line it continued.
+            let joins_next =
+                !wrapped && r.flags & RF_CONT != 0 && r.flags & RF_PROMPT == 0 && cells.is_empty();
             logical.extend_from_slice(&cells);
             abs += 1;
-            if !wrapped || abs >= n {
+            if (!wrapped && !joins_next) || abs >= n {
                 break;
             }
         }
@@ -4088,16 +4099,20 @@ fn reflow_lines(
             }
             let need = if w == W_WIDE { 2 } else { 1 };
             if row.cells.len() + need > cols {
-                if need == 2 && cols >= 2 {
+                // A wide char that doesn't fit leaves a spacer head in the
+                // last column, unless the row is already full.
+                if need == 2 && cols >= 2 && row.cells.len() < cols {
+                    // Ghostty moves the cursor before the wide char wraps,
+                    // so a cursor on it ends up on the spacer head.
+                    if cur_off == Some(k) {
+                        new_cursor = Some((out.len(), row.cells.len()));
+                    }
                     row.cells.push(Cell::mk(0, W_HEAD, 0, 0));
-                }
-                if row.cells.len() < cols && need == 1 {
-                    // unreachable for narrow
                 }
                 push_row(&mut row, &mut out, ver, true, !first_row);
                 first_row = false;
             }
-            if cur_off == Some(k) {
+            if cur_off == Some(k) && new_cursor.is_none() {
                 new_cursor = Some((out.len(), row.cells.len()));
             }
             let x = row.cells.len();

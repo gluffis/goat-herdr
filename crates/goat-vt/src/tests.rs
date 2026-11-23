@@ -1681,3 +1681,68 @@ fn reentering_1049_from_the_alt_screen_drops_the_pending_wrap() {
     );
     assert_eq!(cursor_after(10, 3, b"0123456789\x1b[?1049hl"), (1, 1));
 }
+
+fn cursor_of(terminal: &Terminal) -> (u16, u16) {
+    let c = render_cursor(terminal).viewport.unwrap();
+    (c.x, c.y)
+}
+
+#[test]
+fn reflow_joins_the_row_after_a_blank_continuation_row() {
+    // The blank continuation row is dropped without ending the logical line.
+    let mut terminal = Terminal::new(33, 3, 0).unwrap();
+    terminal.write(b"\t");
+    terminal.resize(8, 8, 8, 16).unwrap();
+    terminal.write(b"\n");
+    terminal.resize(12, 8, 8, 16).unwrap();
+    assert_eq!(cursor_of(&terminal), (8, 0));
+}
+
+#[test]
+fn growing_rows_after_reflow_uses_the_cursor_row_from_before_the_resize() {
+    let mut terminal = Terminal::new(10, 3, 1000).unwrap();
+    terminal.write(b"\tyzabcdefghijklmnopqrstuvwxyza\r");
+    terminal.resize(12, 4, 8, 16).unwrap();
+    assert_eq!(cursor_of(&terminal), (6, 2));
+    assert_eq!(active_rows(&terminal)[3].0, "a");
+}
+
+#[test]
+fn reflow_leaves_the_cursor_on_the_spacer_head_of_a_wrapped_wide_char() {
+    let mut terminal = Terminal::new(12, 4, 0).unwrap();
+    terminal.write("abcdefghijk漢\x1b[2;1H".as_bytes());
+    terminal.resize(20, 4, 8, 16).unwrap();
+    terminal.resize(12, 4, 8, 16).unwrap();
+    assert_eq!(cursor_of(&terminal), (11, 0));
+    assert_eq!(row_cells(&terminal, 0)[11].0, CellWide::SpacerHead);
+}
+
+#[test]
+fn reflow_does_not_add_a_spacer_head_to_a_full_row() {
+    let mut terminal = Terminal::new(33, 3, 0).unwrap();
+    terminal.write("abcdefgh漢\r".as_bytes());
+    terminal.resize(8, 3, 8, 16).unwrap();
+    assert_eq!(row_cells(&terminal, 0).len(), 8);
+    terminal.write("\x1b[8G界".as_bytes());
+    terminal.resize(16, 3, 8, 16).unwrap();
+    assert_eq!(active_rows(&terminal)[0].0, "abcdefg界");
+    assert!(row_cells(&terminal, 0)
+        .iter()
+        .all(|(w, _)| *w != CellWide::SpacerHead));
+}
+
+#[test]
+fn replacing_a_wide_char_in_column_one_clears_the_spacer_head_above() {
+    let mut terminal = Terminal::new(12, 3, 0).unwrap();
+    terminal.write("\r\na漢\x1b[1;12H#\u{fe0f}".as_bytes());
+    assert_eq!(row_cells(&terminal, 0)[11].0, CellWide::Narrow);
+    assert_eq!(row_cells(&terminal, 1)[0].0, CellWide::Wide);
+}
+
+#[test]
+fn leaving_1047_from_the_alt_screen_drops_the_pending_wrap() {
+    assert_eq!(
+        cursor_after(10, 3, b"\x1b[?47h0123456789\x1b[?1047lb"),
+        (9, 0)
+    );
+}
