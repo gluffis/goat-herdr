@@ -1505,3 +1505,138 @@ fn screen_alignment_keeps_only_pen_colors() {
         "\x1bP1$r0;91;42m\x1b\\"
     );
 }
+
+#[test]
+fn hyperlinks_end_on_screen_switch_and_are_not_saved_with_the_cursor() {
+    let link_at = |input: &[u8], x: u16| {
+        let mut terminal = Terminal::new(6, 2, 0).unwrap();
+        terminal.write(input);
+        terminal.viewport_hyperlink_uri(x, 0).unwrap()
+    };
+    assert_eq!(link_at(b"\x1b]8;;h\x07\x1b[?47hX", 0), None);
+    assert_eq!(link_at(b"\x1b]8;;h\x07\x1b[?47hX\x1b[?47lY", 1), None);
+    // Restoring the cursor keeps whatever hyperlink is active now.
+    assert_eq!(
+        link_at(b"\x1b7\x1b]8;;h\x07\x1b8X", 0).as_deref(),
+        Some("h")
+    );
+    assert_eq!(link_at(b"\x1b]8;;h\x07\x1b7\x1b]8;;\x07\x1b8X", 0), None);
+}
+
+#[test]
+fn variation_selectors_without_clustering_need_an_extended_pictographic_base() {
+    let graphemes = |input: &str| {
+        let mut terminal = Terminal::new(10, 2, 0).unwrap();
+        terminal.write(b"\x1b[?2027l");
+        terminal.write(input.as_bytes());
+        let rows = terminal.screen_text_rows().unwrap();
+        rows[0].cells[0].graphemes.clone()
+    };
+    assert_eq!(graphemes("😀\u{FE0F}"), vec![0x1F600, 0xFE0F]);
+    assert_eq!(graphemes("⚠\u{FE0F}"), vec![0x26A0, 0xFE0F]);
+    // Not Extended_Pictographic, or a modifier base (its own break class).
+    assert_eq!(graphemes("#\u{FE0F}"), vec![0x23]);
+    assert_eq!(graphemes("👍\u{FE0F}"), vec![0x1F44D]);
+}
+
+#[test]
+fn extended_colors_follow_ghostty_sub_parameter_rules() {
+    // An unknown sub-type skips only the 38/48/58, so `7` sets inverse.
+    assert_eq!(sgr_report_after(b"\x1b[58:7m"), "\x1bP1$r0;7m\x1b\\");
+    assert_eq!(
+        sgr_report_after(b"\x1b[38:5:200:1m"),
+        "\x1bP1$r0;1;38:5:200m\x1b\\"
+    );
+    assert_eq!(
+        sgr_report_after(b"\x1b[38:2:1:2:3m"),
+        "\x1bP1$r0;38:2::1:2:3m\x1b\\"
+    );
+    assert_eq!(
+        sgr_report_after(b"\x1b[38:2::1:2:3m"),
+        "\x1bP1$r0;38:2::1:2:3m\x1b\\"
+    );
+    assert_eq!(sgr_report_after(b"\x1b[38:2:1m"), "\x1bP1$r0m\x1b\\");
+}
+
+#[test]
+fn splitting_a_wide_char_clears_its_other_half_with_the_background() {
+    let mut terminal = Terminal::new(6, 2, 0).unwrap();
+    terminal.write("\x1b[42m😀😀\x1b[DX".as_bytes());
+    let mut render_state = RenderState::new().unwrap();
+    render_state.update(&terminal).unwrap();
+    let mut row_iterator = RowIterator::new().unwrap();
+    let mut rows = render_state
+        .populate_row_iterator(&mut row_iterator)
+        .unwrap();
+    let mut row_cells = RowCells::new().unwrap();
+    assert!(rows.next());
+    let mut cells = rows.populate_cells(&mut row_cells).unwrap();
+    let mut backgrounds = Vec::new();
+    while cells.next() {
+        let bg = cells
+            .content_bg_color()
+            .unwrap()
+            .or(cells.style().unwrap().bg_color);
+        backgrounds.push(bg.is_some());
+    }
+    // The first emoji, the cleared head of the second, X, then the default.
+    assert_eq!(backgrounds, vec![true, true, true, true, false, false]);
+}
+
+#[test]
+fn reflow_keeps_wrapped_widths_pending_wrap_and_the_cursor_row() {
+    // Trailing blanks of a wrapped row survive a trip through history.
+    let mut terminal = Terminal::new(20, 24, 1000).unwrap();
+    terminal.write(b"23456789\tl\x0b\nx\n9\x0b");
+    terminal.resize(12, 8, 8, 16).unwrap();
+    terminal.resize(40, 4, 8, 16).unwrap();
+    let rows = terminal.screen_text_rows().unwrap();
+    let first: String = rows[0]
+        .cells
+        .iter()
+        .map(|c| {
+            c.graphemes
+                .first()
+                .copied()
+                .and_then(char::from_u32)
+                .unwrap_or(' ')
+        })
+        .collect();
+    assert_eq!(first.trim_end(), "23456789        l");
+
+    // The pending wrap survives a resize: the next print starts a new row.
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b" xyzworld ");
+    terminal.resize(12, 8, 8, 16).unwrap();
+    terminal.write(b"orld");
+    let rows = active_rows(&terminal);
+    assert_eq!(rows[0].0, " xyzworld");
+    assert_eq!(rows[1].0, "orld");
+
+    // The cursor's row reflowed into history leaves it at the top-left.
+    let mut terminal = Terminal::new(80, 3, 1000).unwrap();
+    terminal.write(b"\x1b[1;80HE\x1b[H\t");
+    terminal.resize(20, 3, 8, 16).unwrap();
+    let c = render_cursor(&terminal).viewport.unwrap();
+    assert_eq!((c.x, c.y), (0, 0));
+}
+
+#[test]
+fn growing_rows_with_the_cursor_on_the_last_row_reveals_history() {
+    let mut terminal = Terminal::new(20, 3, 1000).unwrap();
+    terminal.write(b"fghijklmnopqrstuvwxyz\x0c\n\n");
+    terminal.resize(8, 8, 8, 16).unwrap();
+    assert_eq!(terminal.screen_text_rows().unwrap().len(), 10);
+    let c = render_cursor(&terminal).viewport.unwrap();
+    assert_eq!(c.y, 3);
+}
+
+#[test]
+fn row_only_resize_keeps_soft_wrap_flags() {
+    let mut terminal = Terminal::new(80, 24, 1000).unwrap();
+    terminal.write("helloxyz😀─│┼".as_bytes());
+    terminal.resize(8, 20, 8, 16).unwrap();
+    terminal.resize(8, 8, 8, 16).unwrap();
+    let rows = active_rows(&terminal);
+    assert!(rows[0].1 && rows[1].2);
+}

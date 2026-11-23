@@ -663,6 +663,172 @@ fn is_emoji_modifier_base(c: u32) -> bool {
     in_ranges(EMOJI_MODIFIER_BASE, c)
 }
 
+/// Extended_Pictographic ranges from Unicode 17.0 emoji-data.txt.
+const EXTENDED_PICTOGRAPHIC: &[(u32, u32)] = &[
+    (0xA9, 0xA9),
+    (0xAE, 0xAE),
+    (0x203C, 0x203C),
+    (0x2049, 0x2049),
+    (0x2122, 0x2122),
+    (0x2139, 0x2139),
+    (0x2194, 0x2199),
+    (0x21A9, 0x21AA),
+    (0x231A, 0x231B),
+    (0x2328, 0x2328),
+    (0x23CF, 0x23CF),
+    (0x23E9, 0x23F3),
+    (0x23F8, 0x23FA),
+    (0x24C2, 0x24C2),
+    (0x25AA, 0x25AB),
+    (0x25B6, 0x25B6),
+    (0x25C0, 0x25C0),
+    (0x25FB, 0x25FE),
+    (0x2600, 0x2604),
+    (0x260E, 0x260E),
+    (0x2611, 0x2611),
+    (0x2614, 0x2615),
+    (0x2618, 0x2618),
+    (0x261D, 0x261D),
+    (0x2620, 0x2620),
+    (0x2622, 0x2623),
+    (0x2626, 0x2626),
+    (0x262A, 0x262A),
+    (0x262E, 0x262F),
+    (0x2638, 0x263A),
+    (0x2640, 0x2640),
+    (0x2642, 0x2642),
+    (0x2648, 0x2653),
+    (0x265F, 0x2660),
+    (0x2663, 0x2663),
+    (0x2665, 0x2666),
+    (0x2668, 0x2668),
+    (0x267B, 0x267B),
+    (0x267E, 0x267F),
+    (0x2692, 0x2697),
+    (0x2699, 0x2699),
+    (0x269B, 0x269C),
+    (0x26A0, 0x26A1),
+    (0x26A7, 0x26A7),
+    (0x26AA, 0x26AB),
+    (0x26B0, 0x26B1),
+    (0x26BD, 0x26BE),
+    (0x26C4, 0x26C5),
+    (0x26C8, 0x26C8),
+    (0x26CE, 0x26CF),
+    (0x26D1, 0x26D1),
+    (0x26D3, 0x26D4),
+    (0x26E9, 0x26EA),
+    (0x26F0, 0x26F5),
+    (0x26F7, 0x26FA),
+    (0x26FD, 0x26FD),
+    (0x2702, 0x2702),
+    (0x2705, 0x2705),
+    (0x2708, 0x270D),
+    (0x270F, 0x270F),
+    (0x2712, 0x2712),
+    (0x2714, 0x2714),
+    (0x2716, 0x2716),
+    (0x271D, 0x271D),
+    (0x2721, 0x2721),
+    (0x2728, 0x2728),
+    (0x2733, 0x2734),
+    (0x2744, 0x2744),
+    (0x2747, 0x2747),
+    (0x274C, 0x274C),
+    (0x274E, 0x274E),
+    (0x2753, 0x2755),
+    (0x2757, 0x2757),
+    (0x2763, 0x2764),
+    (0x2795, 0x2797),
+    (0x27A1, 0x27A1),
+    (0x27B0, 0x27B0),
+    (0x27BF, 0x27BF),
+    (0x2934, 0x2935),
+    (0x2B05, 0x2B07),
+    (0x2B1B, 0x2B1C),
+    (0x2B50, 0x2B50),
+    (0x2B55, 0x2B55),
+    (0x3030, 0x3030),
+    (0x303D, 0x303D),
+    (0x3297, 0x3297),
+    (0x3299, 0x3299),
+    (0x1F004, 0x1F004),
+    (0x1F02C, 0x1F02F),
+    (0x1F094, 0x1F09F),
+    (0x1F0AF, 0x1F0B0),
+    (0x1F0C0, 0x1F0C0),
+    (0x1F0CF, 0x1F0D0),
+    (0x1F0F6, 0x1F0FF),
+    (0x1F170, 0x1F171),
+    (0x1F17E, 0x1F17F),
+    (0x1F18E, 0x1F18E),
+    (0x1F191, 0x1F19A),
+    (0x1F1AE, 0x1F1E5),
+    (0x1F201, 0x1F20F),
+    (0x1F21A, 0x1F21A),
+    (0x1F22F, 0x1F22F),
+    (0x1F232, 0x1F23A),
+    (0x1F23C, 0x1F23F),
+    (0x1F249, 0x1F25F),
+    (0x1F266, 0x1F321),
+    (0x1F324, 0x1F393),
+    (0x1F396, 0x1F397),
+    (0x1F399, 0x1F39B),
+    (0x1F39E, 0x1F3F0),
+    (0x1F3F3, 0x1F3F5),
+    (0x1F3F7, 0x1F3FA),
+    (0x1F400, 0x1F4FD),
+    (0x1F4FF, 0x1F53D),
+    (0x1F549, 0x1F54E),
+    (0x1F550, 0x1F567),
+    (0x1F56F, 0x1F570),
+    (0x1F573, 0x1F57A),
+    (0x1F587, 0x1F587),
+    (0x1F58A, 0x1F58D),
+    (0x1F590, 0x1F590),
+    (0x1F595, 0x1F596),
+    (0x1F5A4, 0x1F5A5),
+    (0x1F5A8, 0x1F5A8),
+    (0x1F5B1, 0x1F5B2),
+    (0x1F5BC, 0x1F5BC),
+    (0x1F5C2, 0x1F5C4),
+    (0x1F5D1, 0x1F5D3),
+    (0x1F5DC, 0x1F5DE),
+    (0x1F5E1, 0x1F5E1),
+    (0x1F5E3, 0x1F5E3),
+    (0x1F5E8, 0x1F5E8),
+    (0x1F5EF, 0x1F5EF),
+    (0x1F5F3, 0x1F5F3),
+    (0x1F5FA, 0x1F64F),
+    (0x1F680, 0x1F6C5),
+    (0x1F6CB, 0x1F6D2),
+    (0x1F6D5, 0x1F6E5),
+    (0x1F6E9, 0x1F6E9),
+    (0x1F6EB, 0x1F6F0),
+    (0x1F6F3, 0x1F6FF),
+    (0x1F7DA, 0x1F7FF),
+    (0x1F80C, 0x1F80F),
+    (0x1F848, 0x1F84F),
+    (0x1F85A, 0x1F85F),
+    (0x1F888, 0x1F88F),
+    (0x1F8AE, 0x1F8AF),
+    (0x1F8BC, 0x1F8BF),
+    (0x1F8C2, 0x1F8CF),
+    (0x1F8D9, 0x1F8FF),
+    (0x1F90C, 0x1F93A),
+    (0x1F93C, 0x1F945),
+    (0x1F947, 0x1F9FF),
+    (0x1FA58, 0x1FA5F),
+    (0x1FA6E, 0x1FAFF),
+    (0x1FC00, 0x1FFFD),
+];
+
+/// Ghostty's `grapheme_break == .extended_pictographic`: uucode gives
+/// modifier bases their own break class, so they are excluded.
+fn is_plain_extended_pictographic(c: u32) -> bool {
+    in_ranges(EXTENDED_PICTOGRAPHIC, c) && !is_emoji_modifier_base(c)
+}
+
 /// True if a grapheme boundary exists between the cluster `prev` and `c`.
 ///
 /// UAX #29 with Ghostty's (uucode's) UTS #51 tailoring: a skin-tone modifier
@@ -1611,7 +1777,9 @@ impl Term {
             if prev.cp() == 0 {
                 return;
             }
-            if (c == 0xFE0F || c == 0xFE0E) && !emoji_vs_base(prev.cp()) {
+            // Without grapheme clustering a variation selector only attaches
+            // to an Extended_Pictographic base (Ghostty).
+            if (c == 0xFE0F || c == 0xFE0E) && !is_plain_extended_pictographic(prev.cp()) {
                 return;
             }
             self.arow(cu.y).push_gr(px as usize, c);
@@ -1791,8 +1959,7 @@ impl Term {
         let cols = self.cols as usize;
         let x = cu.x as usize;
         let (pen, link) = (cu.pen_id, cu.link);
-        let blank = BLANK;
-        let row = self.arow(cu.y);
+        let mut row = self.arow(cu.y);
         if x >= row.cells.len() {
             row.fit(cols);
         }
@@ -1800,21 +1967,21 @@ impl Term {
         // A wide char at column 0 being replaced by something narrower.
         let breaks_col0_wide = (old.wide() == W_WIDE && wide != W_WIDE && x == 0)
             || (old.wide() == W_TAIL && wide != W_TAIL && x == 1);
-        if old.wide() != wide {
-            match old.wide() {
-                W_WIDE => {
-                    if x + 1 < cols {
-                        row.cells[x + 1] = blank;
-                        row.clear_gr(x + 1);
-                    }
+        if old.wide() != wide && matches!(old.wide(), W_WIDE | W_TAIL) {
+            // Splitting a wide char clears its other half with the
+            // background color (BCE), as Ghostty does. Only this rare case
+            // builds that cell and looks the row up again.
+            let blank = self.blank_cell();
+            row = self.arow(cu.y);
+            if old.wide() == W_WIDE {
+                if x + 1 < cols {
+                    row.cells[x + 1] = blank;
+                    row.clear_gr(x + 1);
                 }
-                W_TAIL if x > 0 => {
-                    row.cells[x - 1] = blank;
-                    row.clear_gr(x - 1);
-                }
-                _ => {}
+            } else if x > 0 {
+                row.cells[x - 1] = blank;
+                row.clear_gr(x - 1);
             }
-        } else if old.wide() == W_TAIL && wide == W_TAIL {
         }
         if old.has_gr() {
             row.clear_gr(x);
@@ -2412,6 +2579,8 @@ impl Term {
                 } else {
                     self.modes &= !MD_ORIGIN;
                 }
+                // The hyperlink is not part of the saved cursor (Ghostty).
+                c.link = cur!(self).link;
                 cur!(self) = c;
             }
             None => {
@@ -2433,6 +2602,8 @@ impl Term {
         if self.alt == to_alt {
             return;
         }
+        // Switching screens always ends the hyperlink (Ghostty).
+        cur!(self).link = 0;
         let c = cur!(self);
         self.alt = to_alt;
         let d = &mut cur!(self);
@@ -2441,7 +2612,7 @@ impl Term {
         d.pending = c.pending;
         d.pen = c.pen;
         d.pen_id = c.pen_id;
-        d.link = c.link;
+        d.link = 0;
         d.cs = c.cs;
         self.full_ver += 1;
     }
@@ -3074,59 +3245,45 @@ impl Term {
                 29 => st.flags &= !SF_STRIKE,
                 30..=37 => st.fg = C_PAL | (v - 30) as u32,
                 38 | 48 | 58 => {
+                    // Ghostty's sgr.Parser: `5` takes one index, `2` takes
+                    // r;g;b (or with colons r:g:b, or a colorspace then
+                    // r:g:b); anything else skips only this attribute.
+                    let rgb = |r: u16, g: u16, b: u16| {
+                        C_RGB
+                            | ((r & 0xff) as u32) << 16
+                            | ((g & 0xff) as u32) << 8
+                            | (b & 0xff) as u32
+                    };
+                    let p = |k: usize| self.params[k];
                     let mut col = None;
-                    if colon(i) {
-                        let mut subs: [u16; 6] = [0; 6];
-                        let mut ns = 0;
-                        let mut j = i + 1;
-                        while j < np && colon(j - 1) {
-                            if ns < 6 {
-                                subs[ns] = self.params[j];
-                                ns += 1;
-                            }
-                            j += 1;
+                    match (np - i >= 2).then(|| p(i + 1)) {
+                        Some(5) if np - i >= 3 => {
+                            col = Some(C_PAL | (p(i + 2) & 0xff) as u32);
+                            next = i + 3;
                         }
-                        next = j;
-                        if ns >= 2 && subs[0] == 5 {
-                            col = Some(C_PAL | (subs[1] & 0xff) as u32);
-                        } else if subs[0] == 2 {
-                            let rgb = if ns >= 5 {
-                                Some((subs[2], subs[3], subs[4]))
-                            } else if ns == 4 {
-                                Some((subs[1], subs[2], subs[3]))
-                            } else {
-                                None
-                            };
-                            if let Some((r, g, b)) = rgb {
-                                col = Some(
-                                    C_RGB
-                                        | ((r & 0xff) as u32) << 16
-                                        | ((g & 0xff) as u32) << 8
-                                        | (b & 0xff) as u32,
-                                );
-                            }
-                        }
-                    } else if i + 1 < np {
-                        match self.params[i + 1] {
-                            5 if i + 2 < np => {
-                                col = Some(C_PAL | (self.params[i + 2] & 0xff) as u32);
-                                next = i + 3;
-                            }
-                            2 if i + 4 < np => {
-                                let (r, g, b) =
-                                    (self.params[i + 2], self.params[i + 3], self.params[i + 4]);
-                                col = Some(
-                                    C_RGB
-                                        | ((r & 0xff) as u32) << 16
-                                        | ((g & 0xff) as u32) << 8
-                                        | (b & 0xff) as u32,
-                                );
+                        Some(2) if np - i >= 5 => {
+                            if !colon(i) {
+                                col = Some(rgb(p(i + 2), p(i + 3), p(i + 4)));
                                 next = i + 5;
+                            } else {
+                                let mut count = 0;
+                                while i + 1 + count < np - 1 && colon(i + 1 + count) {
+                                    count += 1;
+                                }
+                                match count {
+                                    3 => {
+                                        col = Some(rgb(p(i + 2), p(i + 3), p(i + 4)));
+                                        next = i + 5;
+                                    }
+                                    4 => {
+                                        col = Some(rgb(p(i + 3), p(i + 4), p(i + 5)));
+                                        next = i + 6;
+                                    }
+                                    _ => next = i + 2 + count,
+                                }
                             }
-                            // Too few or unknown sub-parameters: like Ghostty,
-                            // skip only this attribute and parse the rest.
-                            _ => {}
                         }
+                        _ => {}
                     }
                     if let Some(c) = col {
                         match v {
@@ -3145,10 +3302,6 @@ impl Term {
                 90..=97 => st.fg = C_PAL | (v - 90 + 8) as u32,
                 100..=107 => st.bg = C_PAL | (v - 100 + 8) as u32,
                 _ => {}
-            }
-            // Skip unconsumed colon sub-parameters.
-            while next < np && next > 0 && colon(next - 1) && next <= i + 1 {
-                next += 1;
             }
             i = next.max(i + 1);
         }
@@ -3400,10 +3553,10 @@ impl Term {
                 &mut self.ver,
             );
             self.scr[0].lines = nl;
+            // Ghostty keeps the live cursor's pending wrap across a resize.
             let c = &mut self.scr[0].cur;
             c.x = cx;
             c.y = cy;
-            c.pending = false;
         }
         {
             let cur = self.scr[1].cur;
@@ -3425,7 +3578,6 @@ impl Term {
             let c = &mut self.scr[1].cur;
             c.x = cx;
             c.y = cy;
-            c.pending = false;
         }
         for s in &mut self.scr {
             if let Some(sv) = &mut s.saved {
@@ -3605,14 +3757,32 @@ fn resize_screen(
     let mut cy = cy as usize;
     let (c, or, r) = (cols as usize, old_rows as usize, rows as usize);
     if reflow && cols > old_cols {
-        reflow_step(&mut out, c, or, &mut cx, &mut cy, ver);
-        resize_rows(&mut out, or, r, &mut cy, c, true, ver);
+        let orig_cy = cy;
+        reflow_step(
+            &mut out,
+            old_cols as usize,
+            c,
+            or,
+            &mut cx,
+            &mut cy,
+            orig_cy,
+            ver,
+        );
+        resize_rows(&mut out, or, r, &mut cy, c, ver);
     } else {
-        // A reflowing column shrink appends new rows instead of pulling
-        // history back into view, as Ghostty does.
-        resize_rows(&mut out, or, r, &mut cy, old_cols as usize, !reflow, ver);
+        let orig_cy = cy;
+        resize_rows(&mut out, or, r, &mut cy, old_cols as usize, ver);
         if reflow {
-            reflow_step(&mut out, c, r, &mut cx, &mut cy, ver);
+            reflow_step(
+                &mut out,
+                old_cols as usize,
+                c,
+                r,
+                &mut cx,
+                &mut cy,
+                orig_cy,
+                ver,
+            );
         } else {
             for row in out.iter_mut() {
                 if row.cells.len() > c {
@@ -3628,7 +3798,8 @@ fn resize_screen(
                             *l = BLANK;
                         }
                     }
-                    row.flags &= !RF_WRAP;
+                    // Ghostty's non-reflow shrink only clears cells; the
+                    // wrap flag stays.
                 }
                 *ver += 1;
                 row.ver = *ver;
@@ -3657,7 +3828,6 @@ fn resize_rows(
     new_r: usize,
     cy: &mut usize,
     cols: usize,
-    pull_history: bool,
     ver: &mut u64,
 ) {
     while out.len() < old_r {
@@ -3671,7 +3841,9 @@ fn resize_rows(
             out.pop_back();
             max -= 1;
         }
-    } else if new_r > old_r && (*cy + 1 < old_r || !pull_history) {
+    } else if new_r > old_r && *cy + 1 < old_r {
+        // Growing with the cursor above the last row appends blank rows;
+        // with it on the last row the screen extends into history (Ghostty).
         for _ in 0..new_r - old_r {
             *ver += 1;
             out.push_back(Row::new(cols, BLANK, *ver));
@@ -3696,16 +3868,20 @@ fn count_cont(out: &VecDeque<Row>, screen_rows: usize, cabs: usize) -> usize {
 
 fn reflow_step(
     out: &mut VecDeque<Row>,
+    old_cols: usize,
     cols: usize,
     screen_rows: usize,
     cx: &mut usize,
     cy: &mut usize,
+    // Ghostty's resizeCols measures the rows below the cursor with the
+    // cursor row from before the row resize, against the new row count.
+    orig_cy: usize,
     ver: &mut u64,
 ) {
     let mut cabs = out.len() - screen_rows + *cy;
-    let remaining = screen_rows - (*cy + 1);
+    let remaining = screen_rows.saturating_sub(orig_cy + 1);
     let wrapped_before = count_cont(out, screen_rows, cabs);
-    let mut nl = reflow_lines(out, 0, cols, &mut cabs, cx, ver);
+    let mut nl = reflow_lines(out, old_cols, cols, &mut cabs, cx, ver);
     while nl.len() < screen_rows {
         *ver += 1;
         nl.push_back(Row::new(cols, BLANK, *ver));
@@ -3720,13 +3896,21 @@ fn reflow_step(
         *ver += 1;
         nl.push_back(Row::new(cols, BLANK, *ver));
     }
-    *cy = cabs.saturating_sub(nl.len() - screen_rows);
+    let top = nl.len() - screen_rows;
+    if cabs < top {
+        // The cursor's row went into history: Ghostty puts the cursor at
+        // the top-left of the active area.
+        *cy = 0;
+        *cx = 0;
+    } else {
+        *cy = cabs - top;
+    }
     *out = nl;
 }
 
 fn reflow_lines(
     lines: &mut VecDeque<Row>,
-    _old_cols: usize,
+    old_cols: usize,
     cols: usize,
     cy_abs: &mut usize,
     cx: &mut usize,
@@ -3759,8 +3943,13 @@ fn reflow_lines(
             }
             let start = logical.len();
             let mut cells = r.cells;
-            // Drop the spacer head that pushed a wide char to the next row.
+            // A wrapped row spans the full old width even if its trailing
+            // blanks were trimmed in history. Drop the spacer head that
+            // pushed a wide char to the next row.
             if wrapped {
+                if cells.len() < old_cols {
+                    cells.resize(old_cols, BLANK);
+                }
                 if let Some(l) = cells.last() {
                     if l.wide() == W_HEAD {
                         cells.pop();
