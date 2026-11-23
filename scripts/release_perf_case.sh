@@ -88,9 +88,12 @@ while IFS= read -r pane_id; do
 done < "$pane_file"
 touch "$gate"
 
-socket="$xdg/herdr/sessions/$name/herdr.sock"
+# The config folder is goat-herdr for this fork and herdr for an upstream baseline.
 server_pid=
 for _ in $(seq 1 80); do
+  for socket in "$xdg/goat-herdr/sessions/$name/herdr.sock" "$xdg/herdr/sessions/$name/herdr.sock"; do
+    [[ -S "$socket" ]] && break
+  done
   server_pid=$(lsof -t "$socket" 2>/dev/null | head -n1 || true)
   [[ -n "$server_pid" ]] && break
   sleep 0.1
