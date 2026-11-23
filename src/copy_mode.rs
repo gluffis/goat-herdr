@@ -17,7 +17,7 @@ pub(crate) fn last_character_col(text: &str) -> Option<u16> {
     let mut col = 0u16;
     let mut last_col = None;
     for ch in text.chars() {
-        let width = u16::from(crate::ghostty::unicode_codepoint_width(ch as u32));
+        let width = u16::from(crate::vt::unicode_codepoint_width(ch as u32));
         if width > 0 {
             last_col = Some(col);
             col = col.saturating_add(width);
@@ -27,7 +27,7 @@ pub(crate) fn last_character_col(text: &str) -> Option<u16> {
 }
 
 fn char_cell_width(ch: char) -> u16 {
-    u16::from(crate::ghostty::unicode_codepoint_width(ch as u32)).max(1)
+    u16::from(crate::vt::unicode_codepoint_width(ch as u32)).max(1)
 }
 
 pub(crate) fn copy_mode_page_lines(height: u16, half_page: bool) -> usize {

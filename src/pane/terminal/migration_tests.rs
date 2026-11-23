@@ -22,7 +22,7 @@ struct Effects {
 struct Observation {
     geometry: (u16, u16),
     cells: Vec<CellData>,
-    text_rows: Vec<crate::ghostty::ScreenTextRow>,
+    text_rows: Vec<crate::vt::ScreenTextRow>,
     links: Vec<((u16, u16), String, String)>,
     cursor: TerminalCursorState,
     input: InputState,
@@ -35,9 +35,9 @@ struct Observation {
 impl Harness {
     fn new(width: u16, height: u16) -> Self {
         let (tx, _rx) = mpsc::channel(16);
-        let terminal = crate::ghostty::Terminal::new(width, height, 256).unwrap();
+        let terminal = crate::vt::Terminal::new(width, height, 256).unwrap();
         Self {
-            pane: PaneTerminal::new(GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap()),
+            pane: PaneTerminal::new(VtPaneTerminal::new(terminal, tx.clone()).unwrap()),
             tx,
             width,
             height,
@@ -92,7 +92,7 @@ impl Harness {
 
     fn cursor(&self) -> Option<TerminalCursorState> {
         // Compare terminal semantics, not Windows' time-based cursor settling policy.
-        current_cursor_state(&mut self.pane.ghostty.core.lock().unwrap())
+        current_cursor_state(&mut self.pane.vt.core.lock().unwrap())
     }
 
     fn observe(&self) -> Observation {
@@ -361,8 +361,8 @@ fn sparse_dirty_patches_preserve_coordinates_and_clipped_rows() {
         );
         assert!(patch.rows.iter().all(|(_, cells)| cells.len() == 8));
 
-        let core = terminal.pane.ghostty.core.lock().unwrap();
-        let mut iterator = crate::ghostty::RowIterator::new().unwrap();
+        let core = terminal.pane.vt.core.lock().unwrap();
+        let mut iterator = crate::vt::RowIterator::new().unwrap();
         let mut rows = core
             .render_state
             .populate_row_iterator(&mut iterator)
@@ -386,8 +386,8 @@ fn dirty_patch_fallback_keeps_previously_collected_rows_dirty() {
         terminal.pane.collect_dirty_patch(8, 6),
         TerminalDirtyPatchOutcome::Fallback
     ));
-    let core = terminal.pane.ghostty.core.lock().unwrap();
-    let mut iterator = crate::ghostty::RowIterator::new().unwrap();
+    let core = terminal.pane.vt.core.lock().unwrap();
+    let mut iterator = crate::vt::RowIterator::new().unwrap();
     let mut rows = core
         .render_state
         .populate_row_iterator(&mut iterator)
@@ -411,7 +411,7 @@ fn complete_history_replay_supports_plain_append() {
     source.write(b"\x1b[31mred\x1b[0m\r\nplain");
     let ansi = source.pane.recent_unwrapped_ansi(32);
     let mut restored = Harness::new(24, 4);
-    restored.pane.ghostty.seed_history_ansi(&ansi);
+    restored.pane.vt.seed_history_ansi(&ansi);
     assert_eq!(
         restored.pane.recent_text_snapshot(32),
         source.pane.recent_text_snapshot(32)
@@ -453,7 +453,7 @@ fn render_scale_profile_sparse_dirty_patches() {
                             b"\x1b[12;40HY"
                         };
                         for pane in &panes {
-                            pane.pane.ghostty.core.lock().unwrap().terminal.write(bytes);
+                            pane.pane.vt.core.lock().unwrap().terminal.write(bytes);
                         }
                     }
                     let start = std::time::Instant::now();

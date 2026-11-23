@@ -1,5 +1,5 @@
-//! Herdr's terminal engine. Formerly a binding to libghostty-vt (Zig); now a
-//! pure-Rust implementation that keeps the same public API.
+//! goat-herdr's terminal engine: VT parser, grid, scrollback, reflow, text
+//! export, and key/mouse/focus encoders, in pure Rust.
 #![allow(dead_code)]
 // Hot-path code favors flat loops and inline tuple types over abstractions.
 #![allow(
@@ -82,42 +82,30 @@ pub enum ColorScheme {
     Dark,
 }
 
-pub const MOD_SHIFT: u16 = ffi::GHOSTTY_MODS_SHIFT as u16;
-pub const MOD_CTRL: u16 = ffi::GHOSTTY_MODS_CTRL as u16;
-pub const MOD_ALT: u16 = ffi::GHOSTTY_MODS_ALT as u16;
-pub const MOD_SUPER: u16 = ffi::GHOSTTY_MODS_SUPER as u16;
+pub const MOD_SHIFT: u16 = ffi::MODS_SHIFT as u16;
+pub const MOD_CTRL: u16 = ffi::MODS_CTRL as u16;
+pub const MOD_ALT: u16 = ffi::MODS_ALT as u16;
+pub const MOD_SUPER: u16 = ffi::MODS_SUPER as u16;
 
-pub const KEY_ENTER: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_ENTER;
-pub const KEY_UP: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_ARROW_UP;
-pub const KEY_DOWN: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_ARROW_DOWN;
-pub const KEY_LEFT: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_ARROW_LEFT;
-pub const KEY_RIGHT: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_ARROW_RIGHT;
-pub const KEY_A: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_A;
+pub const KEY_ENTER: ffi::RawKey = ffi::KEY_ENTER;
+pub const KEY_UP: ffi::RawKey = ffi::KEY_ARROW_UP;
+pub const KEY_DOWN: ffi::RawKey = ffi::KEY_ARROW_DOWN;
+pub const KEY_LEFT: ffi::RawKey = ffi::KEY_ARROW_LEFT;
+pub const KEY_RIGHT: ffi::RawKey = ffi::KEY_ARROW_RIGHT;
+pub const KEY_A: ffi::RawKey = ffi::KEY_A;
 
-pub const MOUSE_ACTION_PRESS: ffi::GhosttyMouseAction =
-    ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS;
-pub const MOUSE_ACTION_RELEASE: ffi::GhosttyMouseAction =
-    ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_RELEASE;
-pub const MOUSE_ACTION_MOTION: ffi::GhosttyMouseAction =
-    ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_MOTION;
-pub const MOUSE_BUTTON_LEFT: ffi::GhosttyMouseButton =
-    ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_LEFT;
-pub const MOUSE_BUTTON_RIGHT: ffi::GhosttyMouseButton =
-    ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_RIGHT;
-pub const MOUSE_BUTTON_MIDDLE: ffi::GhosttyMouseButton =
-    ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_MIDDLE;
-pub const MOUSE_BUTTON_WHEEL_UP: ffi::GhosttyMouseButton =
-    ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FOUR;
-pub const MOUSE_BUTTON_WHEEL_DOWN: ffi::GhosttyMouseButton =
-    ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FIVE;
-pub const MOUSE_BUTTON_WHEEL_LEFT: ffi::GhosttyMouseButton =
-    ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_SIX;
-pub const MOUSE_BUTTON_WHEEL_RIGHT: ffi::GhosttyMouseButton =
-    ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_SEVEN;
-pub const MOUSE_FORMAT_SGR: ffi::GhosttyMouseFormat =
-    ffi::GhosttyMouseFormat_GHOSTTY_MOUSE_FORMAT_SGR;
-pub const MOUSE_FORMAT_SGR_PIXELS: ffi::GhosttyMouseFormat =
-    ffi::GhosttyMouseFormat_GHOSTTY_MOUSE_FORMAT_SGR_PIXELS;
+pub const MOUSE_ACTION_PRESS: ffi::RawMouseAction = ffi::MOUSE_ACTION_PRESS;
+pub const MOUSE_ACTION_RELEASE: ffi::RawMouseAction = ffi::MOUSE_ACTION_RELEASE;
+pub const MOUSE_ACTION_MOTION: ffi::RawMouseAction = ffi::MOUSE_ACTION_MOTION;
+pub const MOUSE_BUTTON_LEFT: ffi::RawMouseButton = ffi::MOUSE_BUTTON_LEFT;
+pub const MOUSE_BUTTON_RIGHT: ffi::RawMouseButton = ffi::MOUSE_BUTTON_RIGHT;
+pub const MOUSE_BUTTON_MIDDLE: ffi::RawMouseButton = ffi::MOUSE_BUTTON_MIDDLE;
+pub const MOUSE_BUTTON_WHEEL_UP: ffi::RawMouseButton = ffi::MOUSE_BUTTON_FOUR;
+pub const MOUSE_BUTTON_WHEEL_DOWN: ffi::RawMouseButton = ffi::MOUSE_BUTTON_FIVE;
+pub const MOUSE_BUTTON_WHEEL_LEFT: ffi::RawMouseButton = ffi::MOUSE_BUTTON_SIX;
+pub const MOUSE_BUTTON_WHEEL_RIGHT: ffi::RawMouseButton = ffi::MOUSE_BUTTON_SEVEN;
+pub const MOUSE_FORMAT_SGR: ffi::RawMouseFormat = ffi::MOUSE_FORMAT_SGR;
+pub const MOUSE_FORMAT_SGR_PIXELS: ffi::RawMouseFormat = ffi::MOUSE_FORMAT_SGR_PIXELS;
 
 pub const MODE_APPLICATION_CURSOR_KEYS: u16 = 1;
 pub const MODE_FOCUS_EVENT: u16 = 1004;
@@ -1457,15 +1445,15 @@ impl KeyEvent {
     pub fn new() -> Result<Self, Error> {
         Ok(KeyEvent {
             ev: input::KeyEv {
-                action: ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS,
+                action: ffi::KEY_ACTION_PRESS,
                 ..Default::default()
             },
         })
     }
-    pub fn set_action(&mut self, action: ffi::GhosttyKeyAction) {
+    pub fn set_action(&mut self, action: ffi::RawKeyAction) {
         self.ev.action = action;
     }
-    pub fn set_key(&mut self, key: ffi::GhosttyKey) {
+    pub fn set_key(&mut self, key: ffi::RawKey) {
         self.ev.key = key;
     }
     pub fn set_mods(&mut self, mods: u16) {
@@ -1525,10 +1513,10 @@ impl MouseEvent {
             ev: input::MouseEv::default(),
         })
     }
-    pub fn set_action(&mut self, action: ffi::GhosttyMouseAction) {
+    pub fn set_action(&mut self, action: ffi::RawMouseAction) {
         self.ev.action = action;
     }
-    pub fn set_button(&mut self, button: ffi::GhosttyMouseButton) {
+    pub fn set_button(&mut self, button: ffi::RawMouseButton) {
         self.ev.button = Some(button);
     }
     pub fn clear_button(&mut self) {
@@ -1579,7 +1567,7 @@ impl MouseEncoder {
         self.opts.cell_h = cell_height;
     }
 
-    pub fn set_format(&mut self, format: ffi::GhosttyMouseFormat) {
+    pub fn set_format(&mut self, format: ffi::RawMouseFormat) {
         self.opts.format = input::mouse_format_from_raw(format);
     }
 

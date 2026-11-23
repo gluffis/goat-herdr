@@ -1030,7 +1030,7 @@ mod tests {
 
         let guard = refresh_test_guard(true, true, None);
         let shift_enter = TerminalKey::new(KeyCode::Enter, KeyModifiers::SHIFT);
-        // libghostty stands in for the host terminal. `reset` models a host
+        // The terminal engine stands in for the host terminal. `reset` models a host
         // that lost its modes, like a reloaded VS Code window (#4985).
         for reset in [false, true] {
             let (host, _rx) =

@@ -660,7 +660,7 @@ This is a hotfix release for v0.6.9. See the v0.6.9 notes for the full feature r
 - Pane mouse handling no longer sends empty PTY writes for mouse events that produce no terminal input. (#496)
 - Pane output now renders flag emoji and other multi-codepoint grapheme clusters as complete symbols instead of blank cells. (#243)
 - Starting Herdr with no restored workspaces, or closing the last workspace, now opens a default workspace instead of leaving the client on an empty screen where direct keybindings such as `cmd+n` were shown but ignored. (#366)
-- Resizing restored panes no longer aborts the server when libghostty-vt reflows a terminal whose pre-resize cursor row is past the new height. (#465)
+- Resizing restored panes no longer aborts the server when the terminal engine reflows a terminal whose pre-resize cursor row is past the new height. (#465)
 - Full-screen TUIs such as Neovim now receive resize-generated terminal responses after Herdr internal pane resizes, so grown panes redraw without waiting for extra input. (#471)
 - Nested agent session reports from child terminals no longer overwrite the owning pane's restored agent session id. (#511)
 - Headless servers now avoid repeated scrollback rendering work for inactive panes, reducing CPU in large sessions. (#512)
@@ -712,11 +712,11 @@ This is a hotfix release for v0.6.7, prioritizing a server-crash fix for panes t
 - Claude Code, Codex, GitHub Copilot CLI, Droid, Kimi Code CLI, and Qoder CLI integrations now report session identity only. Native state for those agents comes from Herdr's screen detection, while Pi, OMP, OpenCode, Kilo Code CLI, Hermes Agent, and custom socket integrations can still report state.
 
 ### Fixed
-- Large long-running sessions no longer hit the frame-streaming crash fixed by the vendored libghostty-vt update. (#276)
+- Large long-running sessions no longer hit the frame-streaming crash fixed by a terminal engine update. (#276)
 - Copy mode now preserves linewise selection after `shift+v` while moving the cursor. (#360, #389, thanks @reobin)
 - Leaving copy mode now restores the previous scroll position, or returns to the bottom when copy mode started at the bottom. (#398, #410, thanks @reobin)
 - Git branch labels now resolve correctly in repositories that use Git's reftable ref format instead of showing `.invalid`. (#384, #423, thanks @LaneBirmingham)
-- The official Nix flake now builds on macOS by providing Darwin SDK discovery helpers and Darwin cctools to the vendored libghostty-vt build. (#405, #407, thanks @DeevsDeevs)
+- The official Nix flake now builds on macOS by providing Darwin SDK discovery helpers and Darwin cctools to the terminal engine build. (#405, #407, thanks @DeevsDeevs)
 - Commands launched after `--`, such as `herdr agent start ... -- opencode --session <id>`, now preserve child argv flags instead of parsing them as Herdr flags. (#383)
 - Pane apps that request any-motion mouse tracking now receive hover/move events, making Textual-style TUI mouse interaction more reliable inside Herdr. (#419)
 - Claude Code background-agent wait text in scrollback no longer keeps an idle pane marked working after the background agent has completed.
@@ -979,7 +979,7 @@ This is a hotfix for v0.6.3. See the v0.6.3 notes for the full feature release.
 - Added `herdr --remote <ssh-target>`, so you can use Herdr as a thin client for remote servers without SSHing in first. Herdr connects over SSH, bootstraps a matching remote `herdr` binary when needed, starts the remote server automatically, and streams an efficient terminal view back to your local terminal.
 
 ### Changed
-- Updated the bundled `libghostty-vt` engine and removed the custom Linux C++ runtime link workaround from static builds.
+- Updated the bundled terminal engine and removed the custom Linux C++ runtime link workaround from static builds.
 - CLI workspace, tab, and pane creation now preserve the current focus by default; pass `--focus` to switch to the newly created item.
 
 ### Fixed
@@ -1167,7 +1167,7 @@ This is a hotfix for v0.6.3. See the v0.6.3 notes for the full feature release.
 ### Changed
 - The sidebar now handles larger workspace sets more cleanly: the workspace section has headers, its own scrolling, better-aligned drag/drop slots, and manual width changes persist across restarts. Double-clicking the divider resets it to the configured default width.
 - Pane scrollback is now configured with `advanced.scrollback_limit_bytes`, matching Ghostty's byte-based scrollback limit. Set it to `0` to disable pane scrollback entirely. The old `advanced.scrollback_lines` key is still accepted as an alias, but it now uses the same byte-based value.
-- Linux release binaries now ship with libghostty SIMD enabled again without reintroducing the musl startup issue, restoring the optimized Linux build path.
+- Linux release binaries now ship with terminal engine SIMD enabled again without reintroducing the musl startup issue, restoring the optimized Linux build path.
 
 ### Fixed
 - Typing in pane terminals on macOS is responsive again after the Ghostty migration, by keeping a persistent per-pane Ghostty key encoder instead of rebuilding it on every keypress.
@@ -1195,7 +1195,7 @@ This is a hotfix for v0.6.3. See the v0.6.3 notes for the full feature release.
 - Workspace API ids are now stable, making socket and CLI automation more predictable across workspace changes and restores.
 
 ### Packaging and Runtime
-- macOS builds now statically link the vendored `libghostty-vt`, preserving the single-binary install and update flow.
+- macOS builds now statically link the terminal engine, preserving the single-binary install and update flow.
 
 ## [0.3.2] - 2026-04-03
 

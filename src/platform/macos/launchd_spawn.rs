@@ -146,7 +146,7 @@ fn job_is_running(target: &str) -> bool {
     })
 }
 
-/// Removes finished herdr server jobs from earlier launches. Running jobs and
+/// Removes finished goat-herdr server jobs from earlier launches. Running jobs and
 /// recent ones (which may still be starting) are left alone.
 fn remove_stale_jobs(domain: &str, now: Duration) {
     let Ok(list) = launchctl(&["list"]) else {

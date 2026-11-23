@@ -399,7 +399,7 @@ fn main() {
     $kittyInitialHex = Get-LatestProbeHex -PaneText $report.kitty_initial
     $report.device_attributes_response = $kittyInitialHex -match "1b5b3f(?:3[0-9]|3b)+63"
     $report.kitty_query_response = $kittyInitialHex.Contains("1b5b3f3775")
-    # libghostty omits the default press event type (`;3u`, not `;3:1u`).
+    # Ghostty omits the default press event type (`;3u`, not `;3:1u`).
     $report.kitty_alt_v = Send-KeyAndObserve -PaneId $kittyPane -Key "alt+v" -ExpectedHex "1b5b3131383b3375"
     $report.kitty_ctrl_u = Send-KeyAndObserve -PaneId $kittyPane -Key "ctrl+u" -ExpectedHex "1b5b3131373b3575"
     $report.kitty_ctrl_v = Send-KeyAndObserve -PaneId $kittyPane -Key "ctrl+v" -ExpectedHex "1b5b3131383b3575"

@@ -1,7 +1,7 @@
 /// Handoff-only record of the keyboard modes a pane's app requested, so an
 /// update handoff can replay the full Kitty keyboard stack into the new server.
-/// It is never consulted for live input: libghostty owns keyboard state and
-/// encoding. Remove once handoff restores panes from libghostty snapshots.
+/// It is never consulted for live input: the terminal engine owns keyboard state and
+/// encoding. Remove once handoff restores panes from terminal engine snapshots.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KittyKeyboardTracker {
     pending: Vec<u8>,

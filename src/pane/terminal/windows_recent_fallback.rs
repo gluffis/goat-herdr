@@ -1,4 +1,4 @@
-use super::{ghostty_line_from_cells, GhosttyPaneCore, TerminalReadSnapshot};
+use super::{vt_line_from_cells, TerminalReadSnapshot, VtPaneCore};
 
 const CACHE_LINES: usize = 2000;
 
@@ -18,7 +18,7 @@ struct RenderedLine {
     wrap_continuation: bool,
 }
 
-pub(super) fn update(core: &mut GhosttyPaneCore) {
+pub(super) fn update(core: &mut VtPaneCore) {
     if !primary_screen_active(core) {
         return;
     }
@@ -59,7 +59,7 @@ pub(super) fn update(core: &mut GhosttyPaneCore) {
         let viewport_rows = scrollbar.map_or(1, |metrics| metrics.len.max(1));
         let recovery_rows = history_growth.max(viewport_rows).min(CACHE_LINES);
         for offset in (1..=recovery_rows).rev().step_by(viewport_rows) {
-            super::ghostty_set_scroll_offset_from_bottom(&mut core.terminal, offset);
+            super::vt_set_scroll_offset_from_bottom(&mut core.terminal, offset);
             let Ok(moved) = visible_render_lines(core) else {
                 core.terminal.scroll_viewport_bottom();
                 core.recent_fallback.usable = false;
@@ -81,7 +81,7 @@ pub(super) fn update(core: &mut GhosttyPaneCore) {
     cache.usable = true;
 }
 
-pub(super) fn update_after_write(core: &mut GhosttyPaneCore) {
+pub(super) fn update_after_write(core: &mut VtPaneCore) {
     let scrollbar = core.terminal.scrollbar().ok();
     let old_total = core.recent_fallback.last_scrollbar.map(|old| old.0);
     if primary_screen_active(core)
@@ -94,18 +94,14 @@ pub(super) fn update_after_write(core: &mut GhosttyPaneCore) {
     }
 }
 
-pub(super) fn refresh_if_needed(core: &mut GhosttyPaneCore) {
+pub(super) fn refresh_if_needed(core: &mut VtPaneCore) {
     let bottom = core.terminal.scrollbar().map_or(true, at_bottom);
     if core.recent_fallback.needs_refresh && primary_screen_active(core) && bottom {
         update(core);
     }
 }
 
-pub(super) fn recent_text(
-    core: &GhosttyPaneCore,
-    lines: usize,
-    unwrap: bool,
-) -> TerminalReadSnapshot {
+pub(super) fn recent_text(core: &VtPaneCore, lines: usize, unwrap: bool) -> TerminalReadSnapshot {
     if !primary_screen_active(core) {
         return TerminalReadSnapshot::default();
     }
@@ -116,14 +112,14 @@ pub(super) fn recent_text(
     }
 }
 
-fn primary_screen_active(core: &GhosttyPaneCore) -> bool {
+fn primary_screen_active(core: &VtPaneCore) -> bool {
     matches!(
         core.terminal.active_screen(),
-        Ok(crate::ghostty::ActiveScreen::Primary)
+        Ok(crate::vt::ActiveScreen::Primary)
     )
 }
 
-fn wrapped_text(core: &GhosttyPaneCore, lines: usize) -> TerminalReadSnapshot {
+fn wrapped_text(core: &VtPaneCore, lines: usize) -> TerminalReadSnapshot {
     if !core.recent_fallback.usable {
         return TerminalReadSnapshot::default();
     }
@@ -139,7 +135,7 @@ fn wrapped_text(core: &GhosttyPaneCore, lines: usize) -> TerminalReadSnapshot {
     }
 }
 
-fn unwrapped_text(core: &GhosttyPaneCore, lines: usize) -> TerminalReadSnapshot {
+fn unwrapped_text(core: &VtPaneCore, lines: usize) -> TerminalReadSnapshot {
     if !core.recent_fallback.usable {
         return TerminalReadSnapshot::default();
     }
@@ -153,27 +149,25 @@ fn unwrapped_text(core: &GhosttyPaneCore, lines: usize) -> TerminalReadSnapshot 
     }
 }
 
-fn at_bottom(scrollbar: crate::ghostty::TerminalScrollbar) -> bool {
+fn at_bottom(scrollbar: crate::vt::TerminalScrollbar) -> bool {
     scrollbar.offset.saturating_add(scrollbar.len) >= scrollbar.total
 }
 
-fn visible_render_lines(
-    core: &mut GhosttyPaneCore,
-) -> Result<Vec<RenderedLine>, crate::ghostty::Error> {
-    let GhosttyPaneCore {
+fn visible_render_lines(core: &mut VtPaneCore) -> Result<Vec<RenderedLine>, crate::vt::Error> {
+    let VtPaneCore {
         terminal,
         render_state,
         ..
     } = core;
     render_state.update(terminal)?;
-    let mut row_iterator = crate::ghostty::RowIterator::new()?;
-    let mut row_cells = crate::ghostty::RowCells::new()?;
+    let mut row_iterator = crate::vt::RowIterator::new()?;
+    let mut row_cells = crate::vt::RowCells::new()?;
     let mut rows = render_state.populate_row_iterator(&mut row_iterator)?;
     let mut lines = Vec::new();
     while rows.next() {
         let (soft_wrapped, wrap_continuation) = rows.wrap_state().unwrap_or((false, false));
         let mut cells = rows.populate_cells(&mut row_cells)?;
-        let text = ghostty_line_from_cells(&mut cells)?;
+        let text = vt_line_from_cells(&mut cells)?;
         if !text.is_empty() {
             lines.push(RenderedLine {
                 text,
@@ -239,7 +233,7 @@ mod tests {
 
     use super::*;
     use crate::layout::PaneId;
-    use crate::pane::terminal::GhosttyPaneTerminal;
+    use crate::pane::terminal::VtPaneTerminal;
 
     fn rendered_line(
         text: impl Into<String>,
@@ -309,8 +303,8 @@ mod tests {
     #[test]
     fn clears_on_blank_snapshot() {
         let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(40, 3, 1024).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let terminal = crate::vt::Terminal::new(40, 3, 1024).unwrap();
+        let pane = VtPaneTerminal::new(terminal, tx.clone()).unwrap();
         let pane_id = PaneId::from_raw(1);
 
         pane.process_pty_bytes(pane_id, 0, b"old\r\n", &tx);
@@ -325,8 +319,8 @@ mod tests {
         let sequence = std::sync::atomic::AtomicU64::new(0);
         let mut cache = crate::pane::agent_detection::DetectionTextCache::default();
         let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(40, 3, 1024).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let terminal = crate::vt::Terminal::new(40, 3, 1024).unwrap();
+        let pane = VtPaneTerminal::new(terminal, tx.clone()).unwrap();
         let pane_id = PaneId::from_raw(1);
         pane.process_pty_bytes(pane_id, 0, b"older", &tx);
         pane.process_pty_bytes(pane_id, 0, b"\r\nold\r\nprompt", &tx);
@@ -372,8 +366,8 @@ mod tests {
 
     fn assert_deferred_repaint_survives_real_scrollback_pruning(resize: Option<(u16, u16)>) {
         let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(40, 1, 1).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let terminal = crate::vt::Terminal::new(40, 1, 1).unwrap();
+        let pane = VtPaneTerminal::new(terminal, tx.clone()).unwrap();
         let pane_id = PaneId::from_raw(1);
         let state = || {
             let core = pane.core.lock().unwrap();
@@ -434,8 +428,8 @@ mod tests {
     #[test]
     fn ignores_alternate_screen_snapshots() {
         let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(40, 3, 1024).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let terminal = crate::vt::Terminal::new(40, 3, 1024).unwrap();
+        let pane = VtPaneTerminal::new(terminal, tx.clone()).unwrap();
         let pane_id = PaneId::from_raw(1);
         for line in 0..20 {
             pane.process_pty_bytes(pane_id, 0, format!("{line:06}\r\n").as_bytes(), &tx);
@@ -462,8 +456,8 @@ mod tests {
     #[test]
     fn invalidates_fallback_when_output_arrives_while_scrolled_up() {
         let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(40, 3, 1024).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let terminal = crate::vt::Terminal::new(40, 3, 1024).unwrap();
+        let pane = VtPaneTerminal::new(terminal, tx.clone()).unwrap();
         let pane_id = PaneId::from_raw(1);
 
         for line in 0..20 {
@@ -495,8 +489,8 @@ mod tests {
     #[test]
     fn zero_scrollback_keeps_eager_snapshots_across_writes() {
         let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(40, 2, 0).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let terminal = crate::vt::Terminal::new(40, 2, 0).unwrap();
+        let pane = VtPaneTerminal::new(terminal, tx.clone()).unwrap();
         let pane_id = PaneId::from_raw(1);
         pane.process_pty_bytes(pane_id, 0, b"one\r\n", &tx);
         let total = pane.core.lock().unwrap().recent_fallback.last_scrollbar;
@@ -512,8 +506,8 @@ mod tests {
     #[test]
     fn seed_history_updates_fallback() {
         let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(5, 2, 1024).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
+        let terminal = crate::vt::Terminal::new(5, 2, 1024).unwrap();
+        let pane = VtPaneTerminal::new(terminal, tx).unwrap();
 
         pane.seed_history_ansi("abcdefghij\r\nend");
         pane.resize(3, 10, 8, 16);
@@ -526,8 +520,8 @@ mod tests {
     #[test]
     fn recent_ansi_unwrapped_limits_rendered_rows_before_unwrapping() {
         let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(40, 3, 1024).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
+        let terminal = crate::vt::Terminal::new(40, 3, 1024).unwrap();
+        let pane = VtPaneTerminal::new(terminal, tx).unwrap();
 
         {
             let mut core = pane.core.lock().unwrap();

@@ -1957,7 +1957,7 @@ mod tests {
     }
 
     #[test]
-    fn ghostty_color_scheme_report_parser_is_exact() {
+    fn vt_color_scheme_report_parser_is_exact() {
         for bytes in [
             b"\x1b[?997;0n".as_slice(),
             b"\x1b[?997;3n".as_slice(),

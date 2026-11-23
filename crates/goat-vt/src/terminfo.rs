@@ -1,4 +1,4 @@
-//! XTGETTCAP replies generated from Ghostty's terminfo entry (terminfo/ghostty.zig).
+//! XTGETTCAP replies generated from Ghostty's terminfo entry.
 pub(crate) static XTGETTCAP: &[(&str, &str)] = &[
     ("4158", "\x1bP1+r4158\x1b\x5c"),
     ("4244", "\x1bP1+r4244=1B5B3F323030346C\x1b\x5c"),

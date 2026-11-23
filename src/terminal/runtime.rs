@@ -444,16 +444,16 @@ impl TerminalRuntime {
         self.0.link_regions_at(col, row, resolve)
     }
 
-    pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::ghostty::LinkTarget> {
+    pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::vt::LinkTarget> {
         self.0.link_target_at(col, row)
     }
 
     pub fn kitty_image_placements_with_data_filter<F>(
         &self,
         needs_data: F,
-    ) -> Vec<crate::ghostty::KittyImagePlacement>
+    ) -> Vec<crate::vt::KittyImagePlacement>
     where
-        F: FnMut(crate::ghostty::KittyImageDescriptor) -> bool,
+        F: FnMut(crate::vt::KittyImageDescriptor) -> bool,
     {
         self.0.kitty_image_placements_with_data_filter(needs_data)
     }
@@ -497,7 +497,7 @@ impl TerminalRuntime {
         self.0.try_send_paste(text)
     }
 
-    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent) -> bool {
+    pub fn try_send_focus_event(&self, event: crate::vt::FocusEvent) -> bool {
         self.0.try_send_focus_event(event)
     }
 
@@ -507,10 +507,7 @@ impl TerminalRuntime {
 
     pub(crate) fn screen_text_snapshot(
         &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        crate::terminal::ScreenSnapshot,
-    )> {
+    ) -> Option<(crate::vt::ActiveScreen, crate::terminal::ScreenSnapshot)> {
         let (screen, cols, rows) = self.0.screen_text_snapshot()?;
         Some((screen, crate::terminal::ScreenSnapshot { cols, rows }))
     }
@@ -518,7 +515,7 @@ impl TerminalRuntime {
     pub(crate) fn screen_text_snapshot_with_seq(
         &self,
     ) -> Option<(
-        crate::ghostty::ActiveScreen,
+        crate::vt::ActiveScreen,
         crate::terminal::ScreenSnapshot,
         u64,
     )> {

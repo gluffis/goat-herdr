@@ -140,7 +140,7 @@ fn spawn_herdr_with_options(
         })
         .unwrap();
 
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_goat-herdr"));
     support::isolate_herdr_test_process(&mut cmd);
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
@@ -322,7 +322,7 @@ fn spawned_server_ignores_inherited_pane_env() {
     let startup_cwd = base.join("startup");
     fs::create_dir_all(&startup_cwd).unwrap();
 
-    // A shell inside a herdr pane passes these to every process it starts.
+    // A shell inside a goat-herdr pane passes these to every process it starts.
     let saved: Vec<_> = ["HERDR_STARTUP_CWD", "HERDR_SESSION"]
         .into_iter()
         .map(|name| (name, std::env::var_os(name)))
@@ -344,9 +344,9 @@ fn spawned_server_ignores_inherited_pane_env() {
     );
     assert_eq!(value["result"]["workspaces"], serde_json::json!([]));
     let app_dir = if cfg!(debug_assertions) {
-        "herdr-dev"
+        "goat-herdr-dev"
     } else {
-        "herdr"
+        "goat-herdr"
     };
     assert!(!config_home.join(app_dir).join("sessions").exists());
 
@@ -364,7 +364,7 @@ fn server_reload_agent_manifests_reports_runtime_override() {
     let child = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
 
-    let override_dir = config_home.join("herdr-dev").join("agent-detection");
+    let override_dir = config_home.join("goat-herdr-dev").join("agent-detection");
     fs::create_dir_all(&override_dir).unwrap();
     let override_path = override_dir.join("codex.toml");
     fs::write(
@@ -456,7 +456,7 @@ fn shutdown_preserves_session_after_shell_is_signaled() {
     child.child.wait().expect("server should stop cleanly");
 
     let session: serde_json::Value = serde_json::from_slice(
-        &fs::read(config_home.join("herdr-dev/session.json")).expect("saved session"),
+        &fs::read(config_home.join("goat-herdr-dev/session.json")).expect("saved session"),
     )
     .expect("valid session json");
     assert_eq!(session["workspaces"].as_array().map(Vec::len), Some(1));

@@ -1,5 +1,5 @@
 // Compatibility for legacy raw-C1 XTGETTCAP only. Ordinary ESC P ... ESC \
-// requests are answered exclusively by libghostty. Keep bytes untouched: C1
+// requests are answered exclusively by the terminal engine. Keep bytes untouched: C1
 // normalization across the stream could corrupt UTF-8 or binary string payloads.
 use bytes::Bytes;
 

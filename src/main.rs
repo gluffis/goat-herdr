@@ -1,5 +1,7 @@
 use std::io;
 
+/// Name of the installed binary and of the command users type.
+pub(crate) const BIN_NAME: &str = "goat-herdr";
 pub(crate) const HERDR_ENV_VAR: &str = "HERDR_ENV";
 pub(crate) const HERDR_ENV_VALUE: &str = "1";
 const NESTED_HERDR_MESSAGES: [&str; 6] = [
@@ -23,7 +25,7 @@ mod config;
 mod copy_mode;
 mod detect;
 mod events;
-use ghostty_vt as ghostty;
+use goat_vt as vt;
 mod handoff_runtime;
 mod input;
 mod integration;
@@ -34,7 +36,7 @@ mod logging;
 mod metadata_tokens;
 mod noninteractive_process;
 mod pane;
-use ghostty_vt::pane_graphics_files;
+use goat_vt::pane_graphics_files;
 mod persist;
 mod platform;
 mod plugin_command;
@@ -121,7 +123,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # kitty_graphics = true
 
 [update]
-# Update channel used by background version checks and `herdr update`.
+# Update channel used by background version checks and `goat-herdr update`.
 # Stable builds default to "stable". Windows preview builds default to "preview"
 # so existing preview installs stay there until explicitly switched.
 # channel = "stable"
@@ -162,7 +164,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # previous_agent = ""     # optional, unset by default
 # next_agent = ""         # optional, unset by default
 # focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9"
-# remote_image_paste = "ctrl+v" # only active in herdr --remote; empty disables raw-key image paste
+# remote_image_paste = "ctrl+v" # only active in goat-herdr --remote; empty disables raw-key image paste
 # new_tab = "prefix+c"
 # rename_tab = "prefix+shift+t"
 # previous_tab = "prefix+p"
@@ -402,7 +404,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # startup_per_agent_delay_ms = 100
 
 [remote]
-# Whether herdr manages the ssh config used for `herdr --remote`.
+# Whether herdr manages the ssh config used for `goat-herdr --remote`.
 # When true (default), herdr runs remote ssh through a generated config that
 # includes your ~/.ssh/config first and adds ServerAliveInterval/
 # ServerAliveCountMax as fallbacks (so any keepalive values you set yourself
@@ -470,7 +472,7 @@ fn random_nested_message() -> &'static str {
 
 fn exit_if_nested_disabled(config: &config::Config) {
     if should_block_nested(config) {
-        eprintln!("\x1b[1merror:\x1b[0m nested herdr is disabled by default.");
+        eprintln!("\x1b[1merror:\x1b[0m nested goat-herdr is disabled by default.");
         eprintln!("see configuration if you want to enable it.");
         eprintln!();
         eprintln!("\x1b[2m\"{}\"\x1b[0m", random_nested_message());
@@ -513,7 +515,7 @@ fn main() -> io::Result<()> {
         Ok(args) => args,
         Err(err) => {
             eprintln!("error: {err}");
-            eprintln!("run 'herdr --help' for usage");
+            eprintln!("run 'goat-herdr --help' for usage");
             std::process::exit(2);
         }
     };
@@ -528,7 +530,7 @@ fn main() -> io::Result<()> {
         Ok(args) => args,
         Err(err) => {
             eprintln!("error: {err}");
-            eprintln!("run 'herdr --help' for usage");
+            eprintln!("run 'goat-herdr --help' for usage");
             std::process::exit(2);
         }
     };
@@ -536,7 +538,7 @@ fn main() -> io::Result<()> {
         Ok(parsed) => parsed,
         Err(err) => {
             eprintln!("error: {err}");
-            eprintln!("run 'herdr --help' for usage");
+            eprintln!("run 'goat-herdr --help' for usage");
             std::process::exit(2);
         }
     };
@@ -551,7 +553,7 @@ fn main() -> io::Result<()> {
         })
     {
         eprintln!("error: --remote can only be used with the default launch command");
-        eprintln!("run 'herdr --help' for usage");
+        eprintln!("run 'goat-herdr --help' for usage");
         std::process::exit(2);
     }
 
@@ -586,7 +588,7 @@ fn main() -> io::Result<()> {
             }
             Err(err) => {
                 eprintln!("{err}");
-                eprintln!("usage: herdr update [--handoff]");
+                eprintln!("usage: goat-herdr update [--handoff]");
                 std::process::exit(2);
             }
         };
@@ -605,93 +607,105 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
         platform::begin_cli_output();
-        println!("herdr — terminal workspace manager for AI coding agents");
+        println!("{BIN_NAME} — terminal workspace manager for AI coding agents");
         println!();
-        println!("Usage: herdr [options]");
-        println!("       herdr --session <name> [options]");
-        println!("       herdr --machine <label-or-id> <command>");
-        println!("       herdr --remote <ssh-target> [--session <name>]");
-        println!("       herdr session attach <name>");
-        println!("       herdr completion zsh");
-        println!("       herdr update [--handoff]");
-        println!("       herdr channel set <stable|preview>");
-        println!("       herdr machine <subcommand> ...");
-        println!("       herdr server stop");
-        println!("       herdr server reload-config");
-        println!("       herdr api <subcommand> ...");
-        println!("       herdr completion <shell>");
-        println!("       herdr config <subcommand> ...");
-        println!("       herdr channel <subcommand> ...");
-        println!("       herdr workspace <subcommand> ...");
-        println!("       herdr worktree <subcommand> ...");
-        println!("       herdr tab <subcommand> ...");
-        println!("       herdr notification <subcommand> ...");
-        println!("       herdr agent <subcommand> ...");
-        println!("       herdr pane <subcommand> ...");
-        println!("       herdr session <subcommand> ...");
-        println!("       herdr integration <subcommand> ...");
+        println!("Usage: goat-herdr [options]");
+        println!("       goat-herdr --session <name> [options]");
+        println!("       goat-herdr --machine <label-or-id> <command>");
+        println!("       goat-herdr --remote <ssh-target> [--session <name>]");
+        println!("       goat-herdr session attach <name>");
+        println!("       goat-herdr completion zsh");
+        println!("       goat-herdr update [--handoff]");
+        println!("       goat-herdr channel set <stable|preview>");
+        println!("       goat-herdr machine <subcommand> ...");
+        println!("       goat-herdr server stop");
+        println!("       goat-herdr server reload-config");
+        println!("       goat-herdr api <subcommand> ...");
+        println!("       goat-herdr completion <shell>");
+        println!("       goat-herdr config <subcommand> ...");
+        println!("       goat-herdr channel <subcommand> ...");
+        println!("       goat-herdr workspace <subcommand> ...");
+        println!("       goat-herdr worktree <subcommand> ...");
+        println!("       goat-herdr tab <subcommand> ...");
+        println!("       goat-herdr notification <subcommand> ...");
+        println!("       goat-herdr agent <subcommand> ...");
+        println!("       goat-herdr pane <subcommand> ...");
+        println!("       goat-herdr session <subcommand> ...");
+        println!("       goat-herdr integration <subcommand> ...");
         println!();
         println!("Common commands:");
         for (command, description) in [
-            ("herdr", "Launch or attach to the persistent session"),
+            (BIN_NAME, "Launch or attach to the persistent session"),
             (
-                "herdr status [server|client]",
+                "goat-herdr status [server|client]",
                 "Show local client and running server status",
             ),
-            ("herdr update", "Download and install the latest version"),
-            ("herdr completion zsh", "Generate shell completions for zsh"),
             (
-                "herdr server stop",
+                "goat-herdr update",
+                "Download and install the latest version",
+            ),
+            (
+                "goat-herdr completion zsh",
+                "Generate shell completions for zsh",
+            ),
+            (
+                "goat-herdr server stop",
                 "Stop the running server via the API socket",
             ),
             (
-                "herdr channel set <stable|preview>",
+                "goat-herdr channel set <stable|preview>",
                 "Choose the stable or preview update channel",
             ),
             (
-                "herdr server reload-config",
+                "goat-herdr server reload-config",
                 "Reload config.toml in the running server",
             ),
             (
-                "herdr config reset-keys",
+                "goat-herdr config reset-keys",
                 "Back up config.toml and remove custom keybindings",
             ),
             (
-                "herdr channel <subcommand>",
+                "goat-herdr channel <subcommand>",
                 "Manage the stable or preview update channel",
             ),
-            ("herdr machine <subcommand>", "Manage saved SSH machines"),
             (
-                "herdr api <subcommand>",
+                "goat-herdr machine <subcommand>",
+                "Manage saved SSH machines",
+            ),
+            (
+                "goat-herdr api <subcommand>",
                 "Inspect socket API metadata and live runtime state",
             ),
             (
-                "herdr workspace <subcommand>",
+                "goat-herdr workspace <subcommand>",
                 "Workspace helpers over the socket API",
             ),
             (
-                "herdr worktree <subcommand>",
+                "goat-herdr worktree <subcommand>",
                 "Git worktree helpers over the socket API",
             ),
-            ("herdr tab <subcommand>", "Tab helpers over the socket API"),
             (
-                "herdr notification <subcommand>",
+                "goat-herdr tab <subcommand>",
+                "Tab helpers over the socket API",
+            ),
+            (
+                "goat-herdr notification <subcommand>",
                 "Notification helpers over the socket API",
             ),
             (
-                "herdr agent <subcommand>",
+                "goat-herdr agent <subcommand>",
                 "Agent/terminal helpers over the socket API",
             ),
             (
-                "herdr pane <subcommand>",
+                "goat-herdr pane <subcommand>",
                 "Pane control helpers over the socket API",
             ),
             (
-                "herdr session <subcommand>",
+                "goat-herdr session <subcommand>",
                 "Manage named persistent sessions",
             ),
             (
-                "herdr integration <subcommand>",
+                "goat-herdr integration <subcommand>",
                 "Manage built-in agent integrations",
             ),
         ] {
@@ -699,12 +713,12 @@ fn main() -> io::Result<()> {
         }
         println!();
         println!("Advanced commands:");
-        println!("  {:<32} Run as headless server", "herdr server");
+        println!("  {:<32} Run as headless server", "goat-herdr server");
         println!();
         println!("Options:");
         println!("  --session <name>    Use or create a named persistent session");
         println!("  --machine <label-or-id>  Run an API command on a saved SSH machine");
-        println!("  --remote <target>   Attach through SSH to a remote Herdr server");
+        println!("  --remote <target>   Attach through SSH to a remote goat-herdr server");
         println!("  --remote-keybindings <local|server>");
         println!("                      Keybindings for --remote app attach (default: local)");
         println!("  --handoff           Opt into live handoff for update or remote attach");
@@ -716,7 +730,7 @@ fn main() -> io::Result<()> {
         println!("Config: {}", config::config_path().display());
         println!("Logs:   {}", logging::help_log_paths_summary());
         println!("Env:    HERDR_CONFIG_PATH overrides config file path");
-        println!("Home:   https://herdr.dev");
+        println!("Home:   https://github.com/gluffis/goat-herdr (fork of https://herdr.dev)");
         println!();
         println!("{}", cli::AGENT_HELP_FOOTER);
         return Ok(());
@@ -724,7 +738,7 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         platform::begin_cli_output();
-        println!("herdr {}", crate::build_info::version());
+        println!("{BIN_NAME} {}", crate::build_info::version());
         return Ok(());
     }
 
@@ -757,7 +771,7 @@ fn main() -> io::Result<()> {
         let arg_name = arg.split_once('=').map(|(name, _)| name).unwrap_or(arg);
         if arg.starts_with('-') && !known_flags.contains(&arg_name) {
             eprintln!("unknown option: {arg}");
-            eprintln!("run 'herdr --help' for usage");
+            eprintln!("run 'goat-herdr --help' for usage");
             std::process::exit(2);
         }
         if !arg.starts_with('-')
@@ -779,7 +793,7 @@ fn main() -> io::Result<()> {
             .contains(&arg.as_str())
         {
             eprintln!("unknown command: {arg}");
-            eprintln!("run 'herdr --help' for usage");
+            eprintln!("run 'goat-herdr --help' for usage");
             std::process::exit(2);
         }
     }

@@ -2,7 +2,7 @@ use std::io::{self, Write as _};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalNotificationBackend {
-    Ghostty,
+    Vt,
     Iterm2,
     Kitty,
     WezTerm,
@@ -13,7 +13,7 @@ pub fn detect_backend() -> Option<TerminalNotificationBackend> {
     let term = std::env::var("TERM").ok();
 
     match term_program.as_deref() {
-        Some("ghostty") => return Some(TerminalNotificationBackend::Ghostty),
+        Some("ghostty") => return Some(TerminalNotificationBackend::Vt),
         Some("iTerm.app") => return Some(TerminalNotificationBackend::Iterm2),
         Some("WezTerm") => return Some(TerminalNotificationBackend::WezTerm),
         _ => {}
@@ -24,7 +24,7 @@ pub fn detect_backend() -> Option<TerminalNotificationBackend> {
     }
 
     match term.as_deref() {
-        Some("xterm-ghostty") => Some(TerminalNotificationBackend::Ghostty),
+        Some("xterm-ghostty") => Some(TerminalNotificationBackend::Vt),
         Some("xterm-kitty") => Some(TerminalNotificationBackend::Kitty),
         Some(term) if term.contains("wezterm") => Some(TerminalNotificationBackend::WezTerm),
         _ => None,
@@ -37,7 +37,7 @@ pub fn show_notification(title: &str, body: Option<&str>) -> io::Result<bool> {
     };
 
     let sequence = match backend {
-        TerminalNotificationBackend::Ghostty
+        TerminalNotificationBackend::Vt
         | TerminalNotificationBackend::Iterm2
         | TerminalNotificationBackend::WezTerm => build_osc9_notification(title, body),
         TerminalNotificationBackend::Kitty => build_osc99_notification(title, body),

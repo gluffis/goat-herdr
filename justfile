@@ -50,12 +50,7 @@ ci-tests filter='all()':
     just ui-hot-path-architecture-test
     just integration-assets-test
 
-# Download the Windows SDK once (requires xwin; prompts for Microsoft's SDK license)
-[unix]
-setup-windows-cross *args:
-    {{python}} scripts/windows_cross.py setup {{args}}
-
-# Run Windows target lint from Unix/macOS to catch cfg(windows) compile and clippy failures before CI
+# Run Windows target clippy from Unix/macOS to catch cfg(windows) compile and lint failures (no SDK needed)
 [unix]
 windows-lint:
     {{python}} scripts/windows_cross.py lint

@@ -1,8 +1,8 @@
 [package]
-name = "ghostty-vt"
+name = "goat-vt"
 version = "0.0.0"
 edition = "2021"
-description = "Herdr's pure-Rust terminal engine (API-compatible with the former libghostty-vt binding)"
+description = "goat-herdr's pure-Rust terminal engine"
 license = "Apache-2.0"
 repository = "https://github.com/herdrdev/herdr"
 publish = false

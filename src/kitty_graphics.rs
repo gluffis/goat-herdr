@@ -9,9 +9,9 @@ use base64::Engine;
 use ratatui::layout::Rect;
 
 use crate::app::state::AppState;
-use crate::ghostty::{KittyImageDescriptor, KittyImageFormat, KittyImagePlacement};
 use crate::layout::PaneId;
 use crate::terminal::TerminalRuntimeRegistry;
+use crate::vt::{KittyImageDescriptor, KittyImageFormat, KittyImagePlacement};
 
 pub(crate) mod output;
 pub(crate) mod surface;
@@ -785,7 +785,7 @@ mod tests {
                 data_fingerprint: 42,
                 data: vec![255; 30 * 30 * 4],
                 source_file: None,
-                render: crate::ghostty::KittyPlacementRenderInfo {
+                render: crate::vt::KittyPlacementRenderInfo {
                     pixel_width: 0,
                     pixel_height: 0,
                     grid_cols: 3,

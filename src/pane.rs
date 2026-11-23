@@ -46,7 +46,7 @@ use self::background_agent::{AgentJobStatus, AgentJobTracker};
 pub(crate) use self::terminal::test_encode_key_for_app;
 #[cfg(unix)]
 pub use self::terminal::InputState;
-use self::terminal::{GhosttyPaneTerminal, PaneTerminal};
+use self::terminal::{PaneTerminal, VtPaneTerminal};
 pub(crate) use self::terminal::{
     TerminalCompressionStep, TerminalDirtyPatch, TerminalDirtyPatchOutcome, TerminalReadSnapshot,
     TerminalSearchDirection, TerminalSearchWindow, TerminalTextPoint, TerminalWordMotion,
@@ -69,7 +69,7 @@ pub(crate) struct TerminalDirtyPatchSnapshot {
 const RELEASE_REACQUIRE_SUPPRESSION: std::time::Duration = std::time::Duration::from_secs(1);
 const TERMINAL_COMPRESSION_IDLE: std::time::Duration = std::time::Duration::from_millis(250);
 const TERMINAL_COMPRESSION_STEP: std::time::Duration = std::time::Duration::from_millis(1);
-pub(crate) const PANE_TERM: &str = crate::ghostty::TERM;
+pub(crate) const PANE_TERM: &str = crate::vt::TERM;
 /// Smallest terminal grid a pane is resized to.
 pub(crate) const MIN_PANE_ROWS: u16 = 2;
 pub(crate) const MIN_PANE_COLS: u16 = 4;
@@ -1324,7 +1324,7 @@ impl TerminalCompressionWake {
     }
 }
 
-/// Drives libghostty-vt's caller-owned compression after terminal activity settles.
+/// Drives the terminal engine's caller-owned compression after terminal activity settles.
 struct TerminalCompressionTask {
     wake: TerminalCompressionWake,
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -1470,13 +1470,13 @@ async fn run_terminal_compression_task(
                     continue 'schedule;
                 }
                 TerminalCompressionStep::Compressed(
-                    crate::ghostty::TerminalCompressionResult::Unsupported,
+                    crate::vt::TerminalCompressionResult::Unsupported,
                 ) => return,
                 TerminalCompressionStep::Compressed(
-                    crate::ghostty::TerminalCompressionResult::Pending,
+                    crate::vt::TerminalCompressionResult::Pending,
                 ) => tokio::time::sleep(TERMINAL_COMPRESSION_STEP).await,
                 TerminalCompressionStep::Compressed(
-                    crate::ghostty::TerminalCompressionResult::Complete,
+                    crate::vt::TerminalCompressionResult::Complete,
                 ) => {
                     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
                     completed_passes.fetch_add(1, Ordering::Release);
@@ -2529,7 +2529,7 @@ impl PaneRuntime {
         let master_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(master_fd) };
 
         let (response_tx, _response_rx) = mpsc::channel::<Bytes>(1);
-        let mut terminal = crate::ghostty::Terminal::new(cols, rows, scrollback_limit_bytes)
+        let mut terminal = crate::vt::Terminal::new(cols, rows, scrollback_limit_bytes)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         terminal
             .resize(cols, rows, cell_width_px, cell_height_px)
@@ -2539,7 +2539,7 @@ impl PaneRuntime {
                 .enable_kitty_graphics()
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
         }
-        let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;
+        let pane_terminal = VtPaneTerminal::new(terminal, response_tx.clone())?;
         pane_terminal.apply_host_terminal_theme(host_terminal_theme);
         let _ = pane_terminal.apply_host_terminal_appearance(host_terminal_appearance);
         pane_terminal.seed_terminal_title(terminal_title);
@@ -2702,14 +2702,14 @@ impl PaneRuntime {
         crate::logging::pane_spawn_started(pane_id.raw(), rows, cols, scrollback_limit_bytes);
 
         let (response_tx, _response_rx) = mpsc::channel::<Bytes>(1);
-        let mut terminal = crate::ghostty::Terminal::new(cols, rows, scrollback_limit_bytes)
+        let mut terminal = crate::vt::Terminal::new(cols, rows, scrollback_limit_bytes)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         if crate::kitty_graphics::is_enabled() {
             terminal
                 .enable_kitty_graphics()
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
         }
-        let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;
+        let pane_terminal = VtPaneTerminal::new(terminal, response_tx.clone())?;
         pane_terminal.apply_host_terminal_theme(host_terminal_theme);
         let _ = pane_terminal.apply_host_terminal_appearance(host_terminal_appearance);
         pane_terminal.set_windows_powershell_prompt_cwd_reporting(
@@ -3633,7 +3633,7 @@ impl PaneRuntime {
         self.terminal.link_regions_at(col, row, resolve)
     }
 
-    pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::ghostty::LinkTarget> {
+    pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::vt::LinkTarget> {
         self.terminal.link_target_at(col, row)
     }
 
@@ -3644,9 +3644,9 @@ impl PaneRuntime {
     pub fn kitty_image_placements_with_data_filter<F>(
         &self,
         needs_data: F,
-    ) -> Vec<crate::ghostty::KittyImagePlacement>
+    ) -> Vec<crate::vt::KittyImagePlacement>
     where
-        F: FnMut(crate::ghostty::KittyImageDescriptor) -> bool,
+        F: FnMut(crate::vt::KittyImageDescriptor) -> bool,
     {
         self.terminal
             .kitty_image_placements_with_data_filter(needs_data)
@@ -3716,12 +3716,12 @@ impl PaneRuntime {
         Bytes::from(payload)
     }
 
-    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent) -> bool {
+    pub fn try_send_focus_event(&self, event: crate::vt::FocusEvent) -> bool {
         if !self.focus_reporting_enabled() {
             return false;
         }
 
-        let Ok(bytes) = crate::ghostty::encode_focus(event) else {
+        let Ok(bytes) = crate::vt::encode_focus(event) else {
             return false;
         };
         if let Err(err) = self.try_send_bytes(Bytes::from(bytes)) {
@@ -3736,11 +3736,7 @@ impl PaneRuntime {
 
     pub(crate) fn screen_text_snapshot(
         &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        u16,
-        Vec<crate::ghostty::ScreenTextRow>,
-    )> {
+    ) -> Option<(crate::vt::ActiveScreen, u16, Vec<crate::vt::ScreenTextRow>)> {
         let result = self.terminal.screen_text_snapshot();
         self.compression.wake();
         result
@@ -3892,7 +3888,7 @@ impl PaneRuntime {
 impl PaneRuntime {
     #[cfg(unix)]
     pub(crate) fn test_enable_kitty_source_forwarding(&self) {
-        let mut core = self.terminal.ghostty.core.lock().unwrap();
+        let mut core = self.terminal.vt.core.lock().unwrap();
         core.terminal.enable_kitty_graphics().unwrap();
         core.terminal.set_kitty_source_forwarding(true).unwrap();
     }
@@ -3947,7 +3943,7 @@ impl PaneRuntime {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while self
                 .terminal
-                .ghostty
+                .vt
                 .detection_text_reads
                 .load(Ordering::Relaxed)
                 < expected
@@ -3961,7 +3957,7 @@ impl PaneRuntime {
 
     pub(crate) fn test_scroll_metrics_reads(&self) -> usize {
         self.terminal
-            .ghostty
+            .vt
             .scroll_metrics_reads
             .load(Ordering::Relaxed)
     }
@@ -3977,12 +3973,7 @@ impl PaneRuntime {
         let (start_tx, start_rx) = std::sync::mpsc::channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        self.terminal
-            .ghostty
-            .core
-            .lock()
-            .unwrap()
-            .dirty_collection_hook = Some(Box::new(move || {
+        self.terminal.vt.core.lock().unwrap().dirty_collection_hook = Some(Box::new(move || {
             start_tx.send(()).unwrap();
             ready_rx
                 .recv_timeout(std::time::Duration::from_secs(5))
@@ -4001,7 +3992,7 @@ impl PaneRuntime {
             if announced {
                 sequence.fetch_add(1, Ordering::AcqRel);
                 assert!(matches!(
-                    terminal.ghostty.core.try_lock(),
+                    terminal.vt.core.try_lock(),
                     Err(std::sync::TryLockError::WouldBlock)
                 ));
             }
@@ -4051,14 +4042,13 @@ impl PaneRuntime {
     ) -> (Self, mpsc::Receiver<Bytes>) {
         let (tx, rx) = mpsc::channel(channel_capacity);
         let (resize_tx, _resize_rx) = watch::channel((rows, cols, 0, 0));
-        let mut terminal =
-            crate::ghostty::Terminal::new(cols, rows, scrollback_limit_bytes).unwrap();
+        let mut terminal = crate::vt::Terminal::new(cols, rows, scrollback_limit_bytes).unwrap();
         // Runtime fixtures model the default config, which enables graphics.
         terminal.enable_kitty_graphics().unwrap();
         terminal.write(bytes);
         let pane_id = PaneId::from_raw(0);
         let terminal = Arc::new(PaneTerminal::new(
-            GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap(),
+            VtPaneTerminal::new(terminal, tx.clone()).unwrap(),
         ));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
 
@@ -4222,7 +4212,7 @@ mod tests {
         for _ in 0..2 {
             let reads = runtime
                 .terminal
-                .ghostty
+                .vt
                 .detection_text_reads
                 .load(Ordering::Relaxed);
             runtime.reset_agent_detection();
@@ -5406,13 +5396,13 @@ mod tests {
     async fn focus_events_are_forwarded_when_enabled() {
         let (tx, mut rx) = mpsc::channel(4);
         let (resize_tx, _resize_rx) = watch::channel((80, 24, 0, 0));
-        let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
         terminal
-            .mode_set(crate::ghostty::MODE_FOCUS_EVENT, true)
+            .mode_set(crate::vt::MODE_FOCUS_EVENT, true)
             .unwrap();
         let pane_id = PaneId::from_raw(0);
         let terminal = Arc::new(PaneTerminal::new(
-            GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap(),
+            VtPaneTerminal::new(terminal, tx.clone()).unwrap(),
         ));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let runtime = PaneRuntime {
@@ -5441,7 +5431,7 @@ mod tests {
             detect_handle: Some(tokio::spawn(async {}).abort_handle()),
         };
 
-        assert!(runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));
+        assert!(runtime.try_send_focus_event(crate::vt::FocusEvent::Gained));
         assert_eq!(rx.recv().await.unwrap(), Bytes::from_static(b"\x1b[I"));
     }
 
@@ -5449,10 +5439,10 @@ mod tests {
     async fn focus_events_are_suppressed_when_disabled() {
         let (tx, mut rx) = mpsc::channel(4);
         let (resize_tx, _resize_rx) = watch::channel((80, 24, 0, 0));
-        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
         let pane_id = PaneId::from_raw(0);
         let terminal = Arc::new(PaneTerminal::new(
-            GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap(),
+            VtPaneTerminal::new(terminal, tx.clone()).unwrap(),
         ));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let runtime = PaneRuntime {
@@ -5481,7 +5471,7 @@ mod tests {
             detect_handle: Some(tokio::spawn(async {}).abort_handle()),
         };
 
-        assert!(!runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));
+        assert!(!runtime.try_send_focus_event(crate::vt::FocusEvent::Gained));
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(10), rx.recv())
                 .await
@@ -6688,7 +6678,7 @@ mod tests {
 
         tx.try_send(AppEvent::UpdateReady {
             version: "9.9.9".into(),
-            install_command: "herdr update".into(),
+            install_command: "goat-herdr update".into(),
         })
         .unwrap();
 

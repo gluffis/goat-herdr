@@ -50,7 +50,7 @@ impl Ledger {
         Self {
             // Do not use TMPDIR/XDG_RUNTIME_DIR: a client override need not
             // be in the terminal's accepted temporary-file roots. /tmp is
-            // explicitly accepted by Ghostty graphics_image.zig in v1.1.3,
+            // explicitly accepted by Ghostty's image loader in v1.1.3,
             // v1.2.3 and main, independent of its TMPDIR. /var/tmp is NOT
             // generally accepted, so this bounded ledger must use /tmp.
             root: PathBuf::from("/tmp"),

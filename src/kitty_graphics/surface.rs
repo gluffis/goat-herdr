@@ -10,13 +10,13 @@ use super::{
     clipped_placement, collect_visible_placements, encode_graphics_output, HostCellSize,
     HostGraphicsCache, HostPlacement, HostSourceKey, ImageSignature,
 };
-use crate::ghostty::{
-    KittyImageDescriptor, KittyImageFormat, KittyImagePlacement, KittyPlacementRenderInfo,
-};
 use crate::layout::PaneId;
 use crate::protocol::{
     SurfaceGraphicsAsset, SurfaceGraphicsAssetKey, SurfaceGraphicsFormat, SurfaceGraphicsPlacement,
     SurfaceGraphicsScene, SurfaceGraphicsSource, SurfaceGraphicsTarget,
+};
+use crate::vt::{
+    KittyImageDescriptor, KittyImageFormat, KittyImagePlacement, KittyPlacementRenderInfo,
 };
 
 const MAX_SURFACE_GRAPHICS_PLACEMENTS: usize = 4_096;

@@ -363,7 +363,7 @@ fn key_and_mouse_encoders_follow_terminal_state() {
     let mut key_encoder = KeyEncoder::new().unwrap();
     key_encoder.set_from_terminal(&terminal);
     let mut key_event = KeyEvent::new().unwrap();
-    key_event.set_action(ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS);
+    key_event.set_action(ffi::KEY_ACTION_PRESS);
     key_event.set_key(KEY_A);
     key_event.set_mods(MOD_CTRL | MOD_SHIFT);
     key_event.set_utf8("A");
@@ -375,8 +375,8 @@ fn key_and_mouse_encoders_follow_terminal_state() {
     mouse_encoder.set_from_terminal(&terminal);
     mouse_encoder.set_size(80, 24, 1, 1);
     let mut mouse_event = MouseEvent::new().unwrap();
-    mouse_event.set_action(ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS);
-    mouse_event.set_button(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_LEFT);
+    mouse_event.set_action(ffi::MOUSE_ACTION_PRESS);
+    mouse_event.set_button(ffi::MOUSE_BUTTON_LEFT);
     mouse_event.set_position(0.0, 0.0);
     let encoded_mouse = mouse_encoder.encode(&mouse_event).unwrap();
     assert_eq!(encoded_mouse, b"\x1b[<0;1;1M");
@@ -515,7 +515,7 @@ fn max_scrollback_limit_bytes_retains_more_history_for_larger_limits() {
     let mut large = Terminal::new(80, 3, 10_000_000).unwrap();
 
     // The Rust engine stores scrollback rows trimmed (~8 bytes per cell),
-    // so it needs more lines than libghostty's page overhead did to fill 1 MB.
+    // so it needs more lines than a page-based store would to fill 1 MB.
     write_padded_lines(&mut small, 5_000, 70);
     write_padded_lines(&mut large, 5_000, 70);
 
@@ -921,7 +921,7 @@ fn row_selection_returns_none_without_selection() {
 }
 
 #[test]
-fn libghostty_completes_osc52_writes_for_bel_and_st_without_queries() {
+fn engine_completes_osc52_writes_for_bel_and_st_without_queries() {
     let mut terminal = Terminal::new(10, 5, 0).unwrap();
     terminal.write(b"\x1b]52;c;aGVs");
     assert!(terminal.take_clipboard_writes().is_empty());
@@ -982,7 +982,7 @@ fn link_target_selection_budget_is_shared_across_both_directions() {
     }
 }
 
-/// Throughput/memory smoke check: `cargo test --release -p ghostty-vt bench_ -- --ignored --nocapture`.
+/// Throughput/memory smoke check: `cargo test --release -p goat-vt bench_ -- --ignored --nocapture`.
 #[test]
 #[ignore = "benchmark"]
 fn bench_throughput_and_memory() {

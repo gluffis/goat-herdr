@@ -981,7 +981,7 @@ impl HeadlessServer {
         }
         if should_release_focus {
             if let Some(target) = disconnected_focus.as_ref() {
-                self.send_shell_focus_target(target, crate::ghostty::FocusEvent::Lost);
+                self.send_shell_focus_target(target, crate::vt::FocusEvent::Lost);
             }
         }
         if was_foreground {
@@ -2303,10 +2303,7 @@ impl HeadlessServer {
                     self.claim_shell_tab_geometry(client_id, false);
                     if !another_focused_viewer {
                         if let Some(target) = self.shell_focus_target(client_id) {
-                            self.send_shell_focus_target(
-                                &target,
-                                crate::ghostty::FocusEvent::Gained,
-                            );
+                            self.send_shell_focus_target(&target, crate::vt::FocusEvent::Gained);
                         }
                     }
                     true
@@ -2316,7 +2313,7 @@ impl HeadlessServer {
                     }
                     if !another_focused_viewer {
                         if let Some(target) = self.shell_focus_target(client_id) {
-                            self.send_shell_focus_target(&target, crate::ghostty::FocusEvent::Lost);
+                            self.send_shell_focus_target(&target, crate::vt::FocusEvent::Lost);
                         }
                     }
                     true
@@ -2714,7 +2711,7 @@ impl HeadlessServer {
         }
         let runtime = self.app.terminal_runtimes.get(&terminal.id)?;
         let (screen, snapshot) = runtime.screen_text_snapshot()?;
-        if screen != crate::ghostty::ActiveScreen::Alternate
+        if screen != crate::vt::ActiveScreen::Alternate
             || snapshot.rows.len() >= requested.min(1000) as usize
         {
             return None;
@@ -2780,7 +2777,7 @@ impl HeadlessServer {
             return None;
         }
         let (screen, initial, content_seq) = runtime.screen_text_snapshot_with_seq()?;
-        if screen != crate::ghostty::ActiveScreen::Alternate || initial.rows.len() >= lines {
+        if screen != crate::vt::ActiveScreen::Alternate || initial.rows.len() >= lines {
             return None;
         }
         Some(AltScreenReadSpec {

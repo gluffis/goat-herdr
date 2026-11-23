@@ -237,7 +237,7 @@ impl App {
         let submit_deadline = None;
         if expected_agent == crate::detect::Agent::GithubCopilot {
             // Copilot ignores synthetic Enter after focus loss until it receives focus gained.
-            let focus = match crate::ghostty::encode_focus(crate::ghostty::FocusEvent::Gained) {
+            let focus = match crate::vt::encode_focus(crate::vt::FocusEvent::Gained) {
                 Ok(focus) => focus,
                 Err(err) => {
                     return Err(encode_error(id, "agent_prompt_failed", err.to_string()));

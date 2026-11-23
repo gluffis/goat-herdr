@@ -1,5 +1,5 @@
 // Test observer: parse output with the terminal engine and read the screen back as text.
-use ghostty_vt::Terminal;
+use goat_vt::Terminal;
 
 pub fn text(output: &[u8], cols: u16, rows: u16) -> String {
     let mut terminal = Terminal::new(cols, rows, 64 * 1024 * 1024).expect("terminal");

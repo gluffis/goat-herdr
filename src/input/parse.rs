@@ -66,7 +66,7 @@ fn parse_kitty_key_sequence(data: &str) -> Option<TerminalKey> {
         if key_modifiers_from_u8(modifier) == KeyModifiers::CONTROL
             && !shifted
             && is_non_latin_script(ch)
-            && ghostty_maps_ctrl_to_physical_key(base)
+            && vt_maps_ctrl_to_physical_key(base)
             && associated_text.is_none()
         {
             layout_key = Some(ch);
@@ -98,7 +98,7 @@ fn parse_kitty_key_sequence(data: &str) -> Option<TerminalKey> {
 /// Physical keys Ghostty sends a control byte for when Ctrl is held on a
 /// non-Latin layout. Ctrl+I, Ctrl+M and Ctrl+[ are left out on purpose
 /// (fixterms), so Ctrl+\u{448} is not Tab and Ctrl+\u{445} is not Esc.
-fn ghostty_maps_ctrl_to_physical_key(base: char) -> bool {
+fn vt_maps_ctrl_to_physical_key(base: char) -> bool {
     matches!(base, 'a'..='z' | '0'..='9' | '/' | '\\' | ']') && !matches!(base, 'i' | 'm')
 }
 

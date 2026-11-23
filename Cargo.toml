@@ -1,5 +1,5 @@
 [package]
-name = "herdr"
+name = "goat-herdr"
 version = "0.9.5"
 edition = "2021"
 build = "build.rs"
@@ -21,11 +21,11 @@ include = [
 ]
 
 [workspace]
-members = ["crates/ghostty-vt"]
-default-members = [".", "crates/ghostty-vt"]
+members = ["crates/goat-vt"]
+default-members = [".", "crates/goat-vt"]
 
 [dependencies]
-ghostty-vt = { path = "crates/ghostty-vt" }
+goat-vt = { path = "crates/goat-vt" }
 base64 = "0.22.1"
 bincode = { version = "2", features = ["serde"] }
 bytes = "1"
@@ -106,5 +106,5 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
-[profile.release.package.ghostty-vt]
+[profile.release.package.goat-vt]
 opt-level = 3

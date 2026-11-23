@@ -2427,7 +2427,7 @@ impl Term {
                     self.modes &= !MD_BLINK;
                 }
             }
-            (b'>', 0, b'q') => self.reply("\x1bP>|libghostty\x1b\\"),
+            (b'>', 0, b'q') => self.reply("\x1bP>|goat-herdr\x1b\\"),
             (0, 0, b'r') => {
                 let top = self.p(0, 1);
                 let bot = self.p(1, self.rows).min(self.rows);
@@ -3000,8 +3000,8 @@ const DEC_SPECIAL: [u16; 32] = [
     0x252C, 0x2502, 0x2264, 0x2265, 0x03C0, 0x2260, 0x00A3, 0x00B7,
 ];
 
-/// libghostty never trims history below two standard pages (page-granular
-/// limits); keep the same floor so small byte limits behave identically.
+/// Keep at least two pages of history, as Ghostty's page-granular limits do,
+/// so small byte limits keep a usable amount of scrollback.
 fn min_history_rows(cols: u16, rows: u16) -> usize {
     const GRID_BYTES: usize = 215 * (8 + 8 * 215);
     let page_rows = (GRID_BYTES / (8 + 8 * cols as usize)).max(1);
@@ -3066,7 +3066,7 @@ pub(crate) fn parse_color(spec: &str) -> Option<Rgb> {
     None
 }
 
-/// Resize one screen like libghostty's PageList: rows and columns are resized
+/// Resize one screen the way Ghostty's page list does: rows and columns are resized
 /// in the same order (rows first when narrowing), trailing blank rows are
 /// trimmed, and the rows below the cursor are preserved across reflow.
 fn resize_screen(

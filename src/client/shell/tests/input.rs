@@ -1054,7 +1054,7 @@ fn styled_client_composition_preserves_pane_hyperlinks() {
             let y = hit.inner_rect.y;
             let mut client = crate::client::state::ClientState::test_new();
             client.draw_host_cursor = draw_host_cursor;
-            let mut terminal = crate::ghostty::Terminal::new(106, 20, 0).unwrap();
+            let mut terminal = crate::vt::Terminal::new(106, 20, 0).unwrap();
             for (phase, (capture, repaint)) in [
                 (false, false),
                 (true, false),

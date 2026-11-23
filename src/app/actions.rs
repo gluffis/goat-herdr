@@ -1041,10 +1041,10 @@ impl AppState {
     }
 }
 
-pub(super) fn url_from_link_target(target: crate::ghostty::LinkTarget) -> Option<String> {
+pub(super) fn url_from_link_target(target: crate::vt::LinkTarget) -> Option<String> {
     match target {
-        crate::ghostty::LinkTarget::Uri(uri) => Some(uri),
-        crate::ghostty::LinkTarget::Text { text, clicked_byte } => {
+        crate::vt::LinkTarget::Uri(uri) => Some(uri),
+        crate::vt::LinkTarget::Text { text, clicked_byte } => {
             url_at_byte(&text, clicked_byte).map(str::to_owned)
         }
     }
@@ -1134,7 +1134,7 @@ fn text_cells(row: &str) -> Vec<TextCell> {
     let mut next_col = 0u16;
     row.chars()
         .map(|ch| {
-            let width = u16::from(crate::ghostty::unicode_codepoint_width(ch as u32));
+            let width = u16::from(crate::vt::unicode_codepoint_width(ch as u32));
             let start_col = if width == 0 {
                 next_col.saturating_sub(1)
             } else {
@@ -2202,7 +2202,7 @@ mod tests {
         let prefix = &row[..byte_idx];
         prefix
             .chars()
-            .map(|ch| u16::from(crate::ghostty::unicode_codepoint_width(ch as u32)))
+            .map(|ch| u16::from(crate::vt::unicode_codepoint_width(ch as u32)))
             .sum()
     }
 
@@ -2377,7 +2377,7 @@ mod tests {
 
     #[test]
     fn link_resolution_regions_unicode_punctuation_and_explicit_links() {
-        let mut terminal = crate::ghostty::Terminal::new(80, 4, 1024).unwrap();
+        let mut terminal = crate::vt::Terminal::new(80, 4, 1024).unwrap();
         terminal.write("[文档](https://example.com/路径?q=a(b)), next".as_bytes());
         let regions = terminal
             .viewport_link_regions(7, 0, url_byte_range)
@@ -2408,14 +2408,14 @@ mod tests {
             "javascript:alert(1)",
             "\x1b]8;;https://example.com\x1b\\https://example.com\x1b]8;;\x1b\\",
         ] {
-            let mut terminal = crate::ghostty::Terminal::new(80, 4, 1024).unwrap();
+            let mut terminal = crate::vt::Terminal::new(80, 4, 1024).unwrap();
             terminal.write(text.as_bytes());
             assert!(terminal
                 .viewport_link_regions(0, 0, url_byte_range)
                 .unwrap()
                 .is_empty());
         }
-        let mut terminal = crate::ghostty::Terminal::new(80, 4, 1024 * 1024).unwrap();
+        let mut terminal = crate::vt::Terminal::new(80, 4, 1024 * 1024).unwrap();
         terminal.write(format!("https://example.com/{}", "a".repeat(9000)).as_bytes());
         assert!(terminal
             .viewport_link_regions(0, 0, url_byte_range)
@@ -2425,9 +2425,9 @@ mod tests {
 
     #[test]
     fn link_resolution_regions_keep_grapheme_byte_offsets() {
-        let mut terminal = crate::ghostty::Terminal::new(40, 3, 1024).unwrap();
+        let mut terminal = crate::vt::Terminal::new(40, 3, 1024).unwrap();
         terminal.write("e\u{301}(https://example.com/路e\u{301}),".as_bytes());
-        let expected = vec![crate::ghostty::LinkRegion {
+        let expected = vec![crate::vt::LinkRegion {
             row: 0,
             start_col: 2,
             end_col: 24,
@@ -2455,7 +2455,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             regions,
-            vec![crate::ghostty::LinkRegion {
+            vec![crate::vt::LinkRegion {
                 row: 0,
                 start_col: 0,
                 end_col: 3
@@ -2465,7 +2465,7 @@ mod tests {
 
     #[test]
     fn link_resolution_regions_clip_wraps_and_wide_padding() {
-        let mut terminal = crate::ghostty::Terminal::new(21, 3, 1024).unwrap();
+        let mut terminal = crate::vt::Terminal::new(21, 3, 1024).unwrap();
         terminal.write("https://example.com/路径".as_bytes());
         let regions = terminal
             .viewport_link_regions(1, 1, url_byte_range)
@@ -2481,7 +2481,7 @@ mod tests {
             .viewport_link_regions(19, 2, url_byte_range)
             .unwrap()
             .is_empty());
-        let mut terminal = crate::ghostty::Terminal::new(20, 2, 1024).unwrap();
+        let mut terminal = crate::vt::Terminal::new(20, 2, 1024).unwrap();
         terminal.write(b"https://example.com/abcdefghijklmnopqrstuv");
         assert_eq!(
             terminal
@@ -2511,7 +2511,7 @@ mod tests {
     #[test]
     fn link_activation_resolves_full_url_with_either_end_offscreen() {
         let url = "https://example.com/abcdefghijklmnopqrstuv";
-        let mut terminal = crate::ghostty::Terminal::new(20, 2, 1024 * 1024).unwrap();
+        let mut terminal = crate::vt::Terminal::new(20, 2, 1024 * 1024).unwrap();
         terminal.write(url.as_bytes());
         let target = terminal.viewport_link_target(0, 0).unwrap().unwrap();
         assert_eq!(url_from_link_target(target).as_deref(), Some(url));
@@ -2522,7 +2522,7 @@ mod tests {
 
     #[test]
     fn link_activation_preserves_unicode_and_click_boundaries_after_resize() {
-        let mut terminal = crate::ghostty::Terminal::new(80, 5, 1024 * 1024).unwrap();
+        let mut terminal = crate::vt::Terminal::new(80, 5, 1024 * 1024).unwrap();
         terminal.write("[文档](https://example.com/路径?q=a(b)), next".as_bytes());
         assert!(
             url_from_link_target(terminal.viewport_link_target(1, 0).unwrap().unwrap()).is_none()
@@ -2542,7 +2542,7 @@ mod tests {
     #[test]
     fn link_activation_skips_wide_character_wrap_padding() {
         let url = "https://example.com/路径";
-        let mut terminal = crate::ghostty::Terminal::new(20, 3, 1024).unwrap();
+        let mut terminal = crate::vt::Terminal::new(20, 3, 1024).unwrap();
         terminal.write(url.as_bytes());
         for col in 0..4 {
             let target = terminal.viewport_link_target(col, 1).unwrap().unwrap();
@@ -4290,7 +4290,7 @@ mod tests {
 
         let updates = state.handle_app_event(AppEvent::UpdateReady {
             version: "0.5.0".into(),
-            install_command: "herdr update".into(),
+            install_command: "goat-herdr update".into(),
         });
 
         assert!(updates.is_empty());
@@ -4302,7 +4302,7 @@ mod tests {
         assert_eq!(toast.title, "v0.5.0 available");
         assert_eq!(
             toast.context,
-            "detach, run `herdr update`, then run Herdr again to reconnect"
+            "detach, run `goat-herdr update`, then run Herdr again to reconnect"
         );
     }
 

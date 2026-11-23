@@ -12,8 +12,6 @@
     "**/.settings",
     "**/target",
     "**/node_modules",
-    "**/.zig-cache",
-    "**/zig-out",
   ],
 
   "languages": {
@@ -45,8 +43,7 @@
         "files": {
           "exclude": [
             "target",
-            "vendor",
-            "crates/ghostty-vt/src/bindings.rs"
+            "vendor"
           ]
         },
         "lru": {

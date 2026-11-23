@@ -1,6 +1,6 @@
-//! Key, mouse, and focus encoders. A direct port of Ghostty's input encoders
-//! (key_encode.zig, function_keys.zig, kitty.zig, mouse_encode.zig) so pane
-//! input keeps byte-identical behavior without the native library.
+//! Key, mouse, and focus encoders, ported from Ghostty's input encoders (key,
+//! function-key, Kitty keyboard, and mouse encoding) so pane input matches
+//! Ghostty byte for byte.
 #![allow(non_upper_case_globals)]
 use crate::ffi::*;
 use std::fmt::Write as _;
@@ -35,8 +35,8 @@ pub(crate) struct KeyOpts {
 
 #[derive(Clone, Default)]
 pub(crate) struct KeyEv {
-    pub action: GhosttyKeyAction,
-    pub key: GhosttyKey,
+    pub action: RawKeyAction,
+    pub key: RawKey,
     pub mods: u16,
     pub consumed: u16,
     pub utf8: Box<str>,
@@ -44,9 +44,9 @@ pub(crate) struct KeyEv {
     pub composing: bool,
 }
 
-const A_RELEASE: GhosttyKeyAction = GhosttyKeyAction_GHOSTTY_KEY_ACTION_RELEASE;
-const A_PRESS: GhosttyKeyAction = GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS;
-const A_REPEAT: GhosttyKeyAction = GhosttyKeyAction_GHOSTTY_KEY_ACTION_REPEAT;
+const A_RELEASE: RawKeyAction = KEY_ACTION_RELEASE;
+const A_PRESS: RawKeyAction = KEY_ACTION_PRESS;
+const A_REPEAT: RawKeyAction = KEY_ACTION_REPEAT;
 
 fn is_control(cp: u32) -> bool {
     cp < 0x20 || cp == 0x7f
@@ -56,110 +56,100 @@ fn is_control_utf8(s: &str) -> bool {
 }
 
 /// Unicode codepoint of a physical key on a US layout (Ghostty `Key.codepoint`).
-pub(crate) fn key_codepoint(key: GhosttyKey) -> Option<u32> {
+pub(crate) fn key_codepoint(key: RawKey) -> Option<u32> {
     let k = key;
     Some(match k {
-        _ if (GhosttyKey_GHOSTTY_KEY_A..=GhosttyKey_GHOSTTY_KEY_Z).contains(&k) => {
-            b'a' as u32 + (k - GhosttyKey_GHOSTTY_KEY_A) as u32
-        }
-        _ if (GhosttyKey_GHOSTTY_KEY_DIGIT_0..=GhosttyKey_GHOSTTY_KEY_DIGIT_9).contains(&k) => {
-            b'0' as u32 + (k - GhosttyKey_GHOSTTY_KEY_DIGIT_0) as u32
-        }
-        _ if (GhosttyKey_GHOSTTY_KEY_NUMPAD_0..=GhosttyKey_GHOSTTY_KEY_NUMPAD_9).contains(&k) => {
-            b'0' as u32 + (k - GhosttyKey_GHOSTTY_KEY_NUMPAD_0) as u32
-        }
-        GhosttyKey_GHOSTTY_KEY_SEMICOLON => ';' as u32,
-        GhosttyKey_GHOSTTY_KEY_SPACE => ' ' as u32,
-        GhosttyKey_GHOSTTY_KEY_QUOTE => '\'' as u32,
-        GhosttyKey_GHOSTTY_KEY_COMMA => ',' as u32,
-        GhosttyKey_GHOSTTY_KEY_BACKQUOTE => '`' as u32,
-        GhosttyKey_GHOSTTY_KEY_PERIOD => '.' as u32,
-        GhosttyKey_GHOSTTY_KEY_SLASH => '/' as u32,
-        GhosttyKey_GHOSTTY_KEY_MINUS => '-' as u32,
-        GhosttyKey_GHOSTTY_KEY_EQUAL => '=' as u32,
-        GhosttyKey_GHOSTTY_KEY_BRACKET_LEFT => '[' as u32,
-        GhosttyKey_GHOSTTY_KEY_BRACKET_RIGHT => ']' as u32,
-        GhosttyKey_GHOSTTY_KEY_BACKSLASH => '\\' as u32,
-        GhosttyKey_GHOSTTY_KEY_TAB => '\t' as u32,
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_DECIMAL => '.' as u32,
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_DIVIDE => '/' as u32,
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_MULTIPLY => '*' as u32,
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_SUBTRACT => '-' as u32,
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_ADD => '+' as u32,
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_EQUAL => '=' as u32,
+        _ if (KEY_A..=KEY_Z).contains(&k) => b'a' as u32 + (k - KEY_A) as u32,
+        _ if (KEY_DIGIT_0..=KEY_DIGIT_9).contains(&k) => b'0' as u32 + (k - KEY_DIGIT_0) as u32,
+        _ if (KEY_NUMPAD_0..=KEY_NUMPAD_9).contains(&k) => b'0' as u32 + (k - KEY_NUMPAD_0) as u32,
+        KEY_SEMICOLON => ';' as u32,
+        KEY_SPACE => ' ' as u32,
+        KEY_QUOTE => '\'' as u32,
+        KEY_COMMA => ',' as u32,
+        KEY_BACKQUOTE => '`' as u32,
+        KEY_PERIOD => '.' as u32,
+        KEY_SLASH => '/' as u32,
+        KEY_MINUS => '-' as u32,
+        KEY_EQUAL => '=' as u32,
+        KEY_BRACKET_LEFT => '[' as u32,
+        KEY_BRACKET_RIGHT => ']' as u32,
+        KEY_BACKSLASH => '\\' as u32,
+        KEY_TAB => '\t' as u32,
+        KEY_NUMPAD_DECIMAL => '.' as u32,
+        KEY_NUMPAD_DIVIDE => '/' as u32,
+        KEY_NUMPAD_MULTIPLY => '*' as u32,
+        KEY_NUMPAD_SUBTRACT => '-' as u32,
+        KEY_NUMPAD_ADD => '+' as u32,
+        KEY_NUMPAD_EQUAL => '=' as u32,
         _ => return None,
     })
 }
 
 /// Kitty functional key table: (code, final, is_modifier).
-fn kitty_entry(key: GhosttyKey) -> Option<(u32, u8, bool)> {
+fn kitty_entry(key: RawKey) -> Option<(u32, u8, bool)> {
     Some(match key {
-        GhosttyKey_GHOSTTY_KEY_ESCAPE => (27, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_ENTER => (13, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_TAB => (9, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_BACKSPACE => (127, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_INSERT => (2, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_DELETE => (3, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_ARROW_LEFT => (1, b'D', false),
-        GhosttyKey_GHOSTTY_KEY_ARROW_RIGHT => (1, b'C', false),
-        GhosttyKey_GHOSTTY_KEY_ARROW_UP => (1, b'A', false),
-        GhosttyKey_GHOSTTY_KEY_ARROW_DOWN => (1, b'B', false),
-        GhosttyKey_GHOSTTY_KEY_PAGE_UP => (5, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_PAGE_DOWN => (6, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_HOME => (1, b'H', false),
-        GhosttyKey_GHOSTTY_KEY_END => (1, b'F', false),
-        GhosttyKey_GHOSTTY_KEY_CAPS_LOCK => (57358, b'u', true),
-        GhosttyKey_GHOSTTY_KEY_SCROLL_LOCK => (57359, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUM_LOCK => (57360, b'u', true),
-        GhosttyKey_GHOSTTY_KEY_PRINT_SCREEN => (57361, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_PAUSE => (57362, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_F1 => (1, b'P', false),
-        GhosttyKey_GHOSTTY_KEY_F2 => (1, b'Q', false),
-        GhosttyKey_GHOSTTY_KEY_F3 => (13, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_F4 => (1, b'S', false),
-        GhosttyKey_GHOSTTY_KEY_F5 => (15, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_F6 => (17, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_F7 => (18, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_F8 => (19, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_F9 => (20, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_F10 => (21, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_F11 => (23, b'~', false),
-        GhosttyKey_GHOSTTY_KEY_F12 => (24, b'~', false),
-        k if (GhosttyKey_GHOSTTY_KEY_F13..=GhosttyKey_GHOSTTY_KEY_F25).contains(&k) => {
-            (57376 + (k - GhosttyKey_GHOSTTY_KEY_F13) as u32, b'u', false)
+        KEY_ESCAPE => (27, b'u', false),
+        KEY_ENTER => (13, b'u', false),
+        KEY_TAB => (9, b'u', false),
+        KEY_BACKSPACE => (127, b'u', false),
+        KEY_INSERT => (2, b'~', false),
+        KEY_DELETE => (3, b'~', false),
+        KEY_ARROW_LEFT => (1, b'D', false),
+        KEY_ARROW_RIGHT => (1, b'C', false),
+        KEY_ARROW_UP => (1, b'A', false),
+        KEY_ARROW_DOWN => (1, b'B', false),
+        KEY_PAGE_UP => (5, b'~', false),
+        KEY_PAGE_DOWN => (6, b'~', false),
+        KEY_HOME => (1, b'H', false),
+        KEY_END => (1, b'F', false),
+        KEY_CAPS_LOCK => (57358, b'u', true),
+        KEY_SCROLL_LOCK => (57359, b'u', false),
+        KEY_NUM_LOCK => (57360, b'u', true),
+        KEY_PRINT_SCREEN => (57361, b'u', false),
+        KEY_PAUSE => (57362, b'u', false),
+        KEY_F1 => (1, b'P', false),
+        KEY_F2 => (1, b'Q', false),
+        KEY_F3 => (13, b'~', false),
+        KEY_F4 => (1, b'S', false),
+        KEY_F5 => (15, b'~', false),
+        KEY_F6 => (17, b'~', false),
+        KEY_F7 => (18, b'~', false),
+        KEY_F8 => (19, b'~', false),
+        KEY_F9 => (20, b'~', false),
+        KEY_F10 => (21, b'~', false),
+        KEY_F11 => (23, b'~', false),
+        KEY_F12 => (24, b'~', false),
+        k if (KEY_F13..=KEY_F25).contains(&k) => (57376 + (k - KEY_F13) as u32, b'u', false),
+        k if (KEY_NUMPAD_0..=KEY_NUMPAD_9).contains(&k) => {
+            (57399 + (k - KEY_NUMPAD_0) as u32, b'u', false)
         }
-        k if (GhosttyKey_GHOSTTY_KEY_NUMPAD_0..=GhosttyKey_GHOSTTY_KEY_NUMPAD_9).contains(&k) => (
-            57399 + (k - GhosttyKey_GHOSTTY_KEY_NUMPAD_0) as u32,
-            b'u',
-            false,
-        ),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_DECIMAL => (57409, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_DIVIDE => (57410, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_MULTIPLY => (57411, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_SUBTRACT => (57412, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_ADD => (57413, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_ENTER => (57414, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_EQUAL => (57415, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_SEPARATOR => (57416, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_LEFT => (57417, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_RIGHT => (57418, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_UP => (57419, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_DOWN => (57420, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_PAGE_UP => (57421, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_PAGE_DOWN => (57422, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_HOME => (57423, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_END => (57424, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_INSERT => (57425, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_DELETE => (57426, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_NUMPAD_BEGIN => (57427, b'u', false),
-        GhosttyKey_GHOSTTY_KEY_SHIFT_LEFT => (57441, b'u', true),
-        GhosttyKey_GHOSTTY_KEY_SHIFT_RIGHT => (57447, b'u', true),
-        GhosttyKey_GHOSTTY_KEY_CONTROL_LEFT => (57442, b'u', true),
-        GhosttyKey_GHOSTTY_KEY_CONTROL_RIGHT => (57448, b'u', true),
-        GhosttyKey_GHOSTTY_KEY_META_LEFT => (57444, b'u', true),
-        GhosttyKey_GHOSTTY_KEY_META_RIGHT => (57450, b'u', true),
-        GhosttyKey_GHOSTTY_KEY_ALT_LEFT => (57443, b'u', true),
-        GhosttyKey_GHOSTTY_KEY_ALT_RIGHT => (57449, b'u', true),
+        KEY_NUMPAD_DECIMAL => (57409, b'u', false),
+        KEY_NUMPAD_DIVIDE => (57410, b'u', false),
+        KEY_NUMPAD_MULTIPLY => (57411, b'u', false),
+        KEY_NUMPAD_SUBTRACT => (57412, b'u', false),
+        KEY_NUMPAD_ADD => (57413, b'u', false),
+        KEY_NUMPAD_ENTER => (57414, b'u', false),
+        KEY_NUMPAD_EQUAL => (57415, b'u', false),
+        KEY_NUMPAD_SEPARATOR => (57416, b'u', false),
+        KEY_NUMPAD_LEFT => (57417, b'u', false),
+        KEY_NUMPAD_RIGHT => (57418, b'u', false),
+        KEY_NUMPAD_UP => (57419, b'u', false),
+        KEY_NUMPAD_DOWN => (57420, b'u', false),
+        KEY_NUMPAD_PAGE_UP => (57421, b'u', false),
+        KEY_NUMPAD_PAGE_DOWN => (57422, b'u', false),
+        KEY_NUMPAD_HOME => (57423, b'u', false),
+        KEY_NUMPAD_END => (57424, b'u', false),
+        KEY_NUMPAD_INSERT => (57425, b'u', false),
+        KEY_NUMPAD_DELETE => (57426, b'u', false),
+        KEY_NUMPAD_BEGIN => (57427, b'u', false),
+        KEY_SHIFT_LEFT => (57441, b'u', true),
+        KEY_SHIFT_RIGHT => (57447, b'u', true),
+        KEY_CONTROL_LEFT => (57442, b'u', true),
+        KEY_CONTROL_RIGHT => (57448, b'u', true),
+        KEY_META_LEFT => (57444, b'u', true),
+        KEY_META_RIGHT => (57450, b'u', true),
+        KEY_ALT_LEFT => (57443, b'u', true),
+        KEY_ALT_RIGHT => (57449, b'u', true),
         _ => return None,
     })
 }
@@ -177,7 +167,7 @@ fn ss(s: &str) -> Vec<u8> {
 }
 
 /// Ghostty `pcStyleFunctionKey`.
-fn pc_style(key: GhosttyKey, mods: u16, o: &KeyOpts) -> Option<Vec<u8>> {
+fn pc_style(key: RawKey, mods: u16, o: &KeyOpts) -> Option<Vec<u8>> {
     let m = mods & M_BINDING;
     let code = xterm_code(m);
     let keypad_app = !o.ignore_keypad_numlock && o.keypad_app;
@@ -220,62 +210,56 @@ fn pc_style(key: GhosttyKey, mods: u16, o: &KeyOpts) -> Option<Vec<u8>> {
     let _ = pc;
     use crate::ffi as f;
     Some(match key {
-        f::GhosttyKey_GHOSTTY_KEY_ARROW_UP | f::GhosttyKey_GHOSTTY_KEY_NUMPAD_UP => cursor('A'),
-        f::GhosttyKey_GHOSTTY_KEY_ARROW_DOWN | f::GhosttyKey_GHOSTTY_KEY_NUMPAD_DOWN => cursor('B'),
-        f::GhosttyKey_GHOSTTY_KEY_ARROW_RIGHT | f::GhosttyKey_GHOSTTY_KEY_NUMPAD_RIGHT => {
-            cursor('C')
-        }
-        f::GhosttyKey_GHOSTTY_KEY_ARROW_LEFT | f::GhosttyKey_GHOSTTY_KEY_NUMPAD_LEFT => cursor('D'),
-        f::GhosttyKey_GHOSTTY_KEY_NUMPAD_BEGIN => cursor('E'),
-        f::GhosttyKey_GHOSTTY_KEY_HOME | f::GhosttyKey_GHOSTTY_KEY_NUMPAD_HOME => cursor('H'),
-        f::GhosttyKey_GHOSTTY_KEY_END | f::GhosttyKey_GHOSTTY_KEY_NUMPAD_END => cursor('F'),
-        f::GhosttyKey_GHOSTTY_KEY_INSERT | f::GhosttyKey_GHOSTTY_KEY_NUMPAD_INSERT => tilde(2),
-        f::GhosttyKey_GHOSTTY_KEY_DELETE | f::GhosttyKey_GHOSTTY_KEY_NUMPAD_DELETE => tilde(3),
-        f::GhosttyKey_GHOSTTY_KEY_PAGE_UP | f::GhosttyKey_GHOSTTY_KEY_NUMPAD_PAGE_UP => tilde(5),
-        f::GhosttyKey_GHOSTTY_KEY_PAGE_DOWN | f::GhosttyKey_GHOSTTY_KEY_NUMPAD_PAGE_DOWN => {
-            tilde(6)
-        }
-        f::GhosttyKey_GHOSTTY_KEY_HELP => tilde(28),
-        f::GhosttyKey_GHOSTTY_KEY_CONTEXT_MENU => tilde(29),
-        f::GhosttyKey_GHOSTTY_KEY_F1 => fss3('P'),
-        f::GhosttyKey_GHOSTTY_KEY_F2 => fss3('Q'),
-        f::GhosttyKey_GHOSTTY_KEY_F3 => {
+        f::KEY_ARROW_UP | f::KEY_NUMPAD_UP => cursor('A'),
+        f::KEY_ARROW_DOWN | f::KEY_NUMPAD_DOWN => cursor('B'),
+        f::KEY_ARROW_RIGHT | f::KEY_NUMPAD_RIGHT => cursor('C'),
+        f::KEY_ARROW_LEFT | f::KEY_NUMPAD_LEFT => cursor('D'),
+        f::KEY_NUMPAD_BEGIN => cursor('E'),
+        f::KEY_HOME | f::KEY_NUMPAD_HOME => cursor('H'),
+        f::KEY_END | f::KEY_NUMPAD_END => cursor('F'),
+        f::KEY_INSERT | f::KEY_NUMPAD_INSERT => tilde(2),
+        f::KEY_DELETE | f::KEY_NUMPAD_DELETE => tilde(3),
+        f::KEY_PAGE_UP | f::KEY_NUMPAD_PAGE_UP => tilde(5),
+        f::KEY_PAGE_DOWN | f::KEY_NUMPAD_PAGE_DOWN => tilde(6),
+        f::KEY_HELP => tilde(28),
+        f::KEY_CONTEXT_MENU => tilde(29),
+        f::KEY_F1 => fss3('P'),
+        f::KEY_F2 => fss3('Q'),
+        f::KEY_F3 => {
             if m != 0 {
                 format!("\x1b[13;{code}~").into_bytes()
             } else {
                 ss("\x1bOR")
             }
         }
-        f::GhosttyKey_GHOSTTY_KEY_F4 => fss3('S'),
-        f::GhosttyKey_GHOSTTY_KEY_F5 => tilde(15),
-        f::GhosttyKey_GHOSTTY_KEY_F6 => tilde(17),
-        f::GhosttyKey_GHOSTTY_KEY_F7 => tilde(18),
-        f::GhosttyKey_GHOSTTY_KEY_F8 => tilde(19),
-        f::GhosttyKey_GHOSTTY_KEY_F9 => tilde(20),
-        f::GhosttyKey_GHOSTTY_KEY_F10 => tilde(21),
-        f::GhosttyKey_GHOSTTY_KEY_F11 => tilde(23),
-        f::GhosttyKey_GHOSTTY_KEY_F12 => tilde(24),
-        k if (f::GhosttyKey_GHOSTTY_KEY_F13..=f::GhosttyKey_GHOSTTY_KEY_F25).contains(&k) => {
+        f::KEY_F4 => fss3('S'),
+        f::KEY_F5 => tilde(15),
+        f::KEY_F6 => tilde(17),
+        f::KEY_F7 => tilde(18),
+        f::KEY_F8 => tilde(19),
+        f::KEY_F9 => tilde(20),
+        f::KEY_F10 => tilde(21),
+        f::KEY_F11 => tilde(23),
+        f::KEY_F12 => tilde(24),
+        k if (f::KEY_F13..=f::KEY_F25).contains(&k) => {
             const N: [u32; 13] = [25, 26, 28, 29, 31, 32, 33, 34, 42, 43, 44, 45, 46];
-            tilde(N[(k - f::GhosttyKey_GHOSTTY_KEY_F13) as usize])
+            tilde(N[(k - f::KEY_F13) as usize])
         }
-        k if (f::GhosttyKey_GHOSTTY_KEY_NUMPAD_0..=f::GhosttyKey_GHOSTTY_KEY_NUMPAD_9)
-            .contains(&k) =>
-        {
-            let i = (k - f::GhosttyKey_GHOSTTY_KEY_NUMPAD_0) as u8;
+        k if (f::KEY_NUMPAD_0..=f::KEY_NUMPAD_9).contains(&k) => {
+            let i = (k - f::KEY_NUMPAD_0) as u8;
             let normal = [(b'0' + i)];
             kp(
                 (b'p' + i) as char,
                 std::str::from_utf8(&normal).unwrap_or("0"),
             )
         }
-        f::GhosttyKey_GHOSTTY_KEY_NUMPAD_DECIMAL => kp('n', "."),
-        f::GhosttyKey_GHOSTTY_KEY_NUMPAD_DIVIDE => kp('o', "/"),
-        f::GhosttyKey_GHOSTTY_KEY_NUMPAD_MULTIPLY => kp('j', "*"),
-        f::GhosttyKey_GHOSTTY_KEY_NUMPAD_SUBTRACT => kp('m', "-"),
-        f::GhosttyKey_GHOSTTY_KEY_NUMPAD_ADD => kp('k', "+"),
-        f::GhosttyKey_GHOSTTY_KEY_NUMPAD_ENTER => kp('M', "\r"),
-        f::GhosttyKey_GHOSTTY_KEY_BACKSPACE => {
+        f::KEY_NUMPAD_DECIMAL => kp('n', "."),
+        f::KEY_NUMPAD_DIVIDE => kp('o', "/"),
+        f::KEY_NUMPAD_MULTIPLY => kp('j', "*"),
+        f::KEY_NUMPAD_SUBTRACT => kp('m', "-"),
+        f::KEY_NUMPAD_ADD => kp('k', "+"),
+        f::KEY_NUMPAD_ENTER => kp('M', "\r"),
+        f::KEY_BACKSPACE => {
             if !o.mok2 {
                 let s = match m {
                     M_SHIFT => Some("\x7f"),
@@ -303,18 +287,18 @@ fn pc_style(key: GhosttyKey, mods: u16, o: &KeyOpts) -> Option<Vec<u8>> {
             }
             ss(if o.backarrow { "\x08" } else { "\x7f" })
         }
-        f::GhosttyKey_GHOSTTY_KEY_TAB => match m {
+        f::KEY_TAB => match m {
             0 => ss("\t"),
             M_SHIFT if !o.mok2 => ss("\x1b[Z"),
             M_ALT if !o.mok2 => ss("\x1b\t"),
             _ => format!("\x1b[27;{code};9~").into_bytes(),
         },
-        f::GhosttyKey_GHOSTTY_KEY_ENTER => match m {
+        f::KEY_ENTER => match m {
             0 => ss("\r"),
             M_ALT if !o.mok2 => ss("\x1b\r"),
             _ => format!("\x1b[27;{code};13~").into_bytes(),
         },
-        f::GhosttyKey_GHOSTTY_KEY_ESCAPE => match m {
+        f::KEY_ESCAPE => match m {
             0 => ss("\x1b"),
             M_ALT if !o.mok2 => ss("\x1b\x1b"),
             _ => format!("\x1b[27;{code};27~").into_bytes(),
@@ -323,7 +307,7 @@ fn pc_style(key: GhosttyKey, mods: u16, o: &KeyOpts) -> Option<Vec<u8>> {
     })
 }
 
-fn ctrl_seq(key: GhosttyKey, utf8: &str, unshifted: u32, mods: u16) -> Option<u8> {
+fn ctrl_seq(key: RawKey, utf8: &str, unshifted: u32, mods: u16) -> Option<u8> {
     if mods & M_CTRL == 0 {
         return None;
     }
@@ -436,15 +420,10 @@ fn legacy(out: &mut Vec<u8>, ev: &KeyEv, o: &KeyOpts) {
     if let Some(seq) = pc_style(ev.key, all, o) {
         let mut skip = false;
         if !ev.utf8.is_empty()
-            && matches!(
-                ev.key,
-                GhosttyKey_GHOSTTY_KEY_BACKSPACE
-                    | GhosttyKey_GHOSTTY_KEY_ENTER
-                    | GhosttyKey_GHOSTTY_KEY_ESCAPE
-            )
+            && matches!(ev.key, KEY_BACKSPACE | KEY_ENTER | KEY_ESCAPE)
             && !is_control_utf8(&ev.utf8)
         {
-            if ev.key == GhosttyKey_GHOSTTY_KEY_BACKSPACE {
+            if ev.key == KEY_BACKSPACE {
                 return;
             }
             skip = true;
@@ -509,14 +488,7 @@ fn kitty(out: &mut Vec<u8>, ev: &KeyEv, o: &KeyOpts) {
         if f & K_REPORT_EVENTS == 0 {
             return;
         }
-        if f & K_REPORT_ALL == 0
-            && matches!(
-                ev.key,
-                GhosttyKey_GHOSTTY_KEY_ENTER
-                    | GhosttyKey_GHOSTTY_KEY_BACKSPACE
-                    | GhosttyKey_GHOSTTY_KEY_TAB
-            )
-        {
+        if f & K_REPORT_ALL == 0 && matches!(ev.key, KEY_ENTER | KEY_BACKSPACE | KEY_TAB) {
             return;
         }
     }
@@ -535,13 +507,10 @@ fn kitty(out: &mut Vec<u8>, ev: &KeyEv, o: &KeyOpts) {
             return;
         }
         if !ev.utf8.is_empty()
-            && matches!(
-                ev.key,
-                GhosttyKey_GHOSTTY_KEY_ENTER | GhosttyKey_GHOSTTY_KEY_BACKSPACE
-            )
+            && matches!(ev.key, KEY_ENTER | KEY_BACKSPACE)
             && !is_control_utf8(&ev.utf8)
         {
-            if ev.key == GhosttyKey_GHOSTTY_KEY_BACKSPACE {
+            if ev.key == KEY_BACKSPACE {
                 return;
             }
             out.extend_from_slice(ev.utf8.as_bytes());
@@ -550,9 +519,9 @@ fn kitty(out: &mut Vec<u8>, ev: &KeyEv, o: &KeyOpts) {
         if f & K_REPORT_ALL == 0 {
             if binding == 0 {
                 match ev.key {
-                    GhosttyKey_GHOSTTY_KEY_ENTER => return out.push(b'\r'),
-                    GhosttyKey_GHOSTTY_KEY_TAB => return out.push(b'\t'),
-                    GhosttyKey_GHOSTTY_KEY_BACKSPACE => return out.push(0x7f),
+                    KEY_ENTER => return out.push(b'\r'),
+                    KEY_TAB => return out.push(b'\t'),
+                    KEY_BACKSPACE => return out.push(0x7f),
                     _ => {}
                 }
             }
@@ -723,37 +692,37 @@ pub(crate) struct MouseOpts {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct MouseEv {
-    pub action: GhosttyMouseAction,
-    pub button: Option<GhosttyMouseButton>,
+    pub action: RawMouseAction,
+    pub button: Option<RawMouseButton>,
     pub mods: u16,
     pub x: f32,
     pub y: f32,
 }
 
-const MA_PRESS: GhosttyMouseAction = GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS;
-const MA_RELEASE: GhosttyMouseAction = GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_RELEASE;
-const MA_MOTION: GhosttyMouseAction = GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_MOTION;
+const MA_PRESS: RawMouseAction = MOUSE_ACTION_PRESS;
+const MA_RELEASE: RawMouseAction = MOUSE_ACTION_RELEASE;
+const MA_MOTION: RawMouseAction = MOUSE_ACTION_MOTION;
 
-pub(crate) fn mouse_format_from_raw(v: GhosttyMouseFormat) -> MouseFormat {
+pub(crate) fn mouse_format_from_raw(v: RawMouseFormat) -> MouseFormat {
     match v {
-        GhosttyMouseFormat_GHOSTTY_MOUSE_FORMAT_UTF8 => MouseFormat::Utf8,
-        GhosttyMouseFormat_GHOSTTY_MOUSE_FORMAT_SGR => MouseFormat::Sgr,
-        GhosttyMouseFormat_GHOSTTY_MOUSE_FORMAT_URXVT => MouseFormat::Urxvt,
-        GhosttyMouseFormat_GHOSTTY_MOUSE_FORMAT_SGR_PIXELS => MouseFormat::SgrPixels,
+        MOUSE_FORMAT_UTF8 => MouseFormat::Utf8,
+        MOUSE_FORMAT_SGR => MouseFormat::Sgr,
+        MOUSE_FORMAT_URXVT => MouseFormat::Urxvt,
+        MOUSE_FORMAT_SGR_PIXELS => MouseFormat::SgrPixels,
         _ => MouseFormat::X10,
     }
 }
 
 pub(crate) fn encode_mouse(ev: &MouseEv, o: &MouseOpts) -> Vec<u8> {
     let mut out = Vec::new();
-    let is_btn = |b: GhosttyMouseButton| ev.button == Some(b);
+    let is_btn = |b: RawMouseButton| ev.button == Some(b);
     let report = match o.event {
         MouseEventMode::None => false,
         MouseEventMode::X10 => {
             ev.action == MA_PRESS
-                && (is_btn(GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_LEFT)
-                    || is_btn(GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_MIDDLE)
-                    || is_btn(GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_RIGHT))
+                && (is_btn(MOUSE_BUTTON_LEFT)
+                    || is_btn(MOUSE_BUTTON_MIDDLE)
+                    || is_btn(MOUSE_BUTTON_RIGHT))
         }
         MouseEventMode::Normal => ev.action != MA_MOTION,
         MouseEventMode::Button => ev.button.is_some(),
@@ -783,15 +752,15 @@ pub(crate) fn encode_mouse(ev: &MouseEv, o: &MouseOpts) -> Vec<u8> {
             3
         }
         Some(b) => match b {
-            GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_LEFT => 0,
-            GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_MIDDLE => 1,
-            GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_RIGHT => 2,
-            GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FOUR => 64,
-            GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FIVE => 65,
-            GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_SIX => 66,
-            GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_SEVEN => 67,
-            GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_EIGHT => 128,
-            GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_NINE => 129,
+            MOUSE_BUTTON_LEFT => 0,
+            MOUSE_BUTTON_MIDDLE => 1,
+            MOUSE_BUTTON_RIGHT => 2,
+            MOUSE_BUTTON_FOUR => 64,
+            MOUSE_BUTTON_FIVE => 65,
+            MOUSE_BUTTON_SIX => 66,
+            MOUSE_BUTTON_SEVEN => 67,
+            MOUSE_BUTTON_EIGHT => 128,
+            MOUSE_BUTTON_NINE => 129,
             _ => return out,
         },
     };
