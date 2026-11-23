@@ -939,6 +939,8 @@ pub(crate) const MD_CURSOR_VISIBLE: u64 = dbit(25);
 pub(crate) const MD_KEYPAD: u64 = dbit(66);
 pub(crate) const MD_BACKARROW: u64 = dbit(67);
 pub(crate) const MD_LRMARGIN: u64 = dbit(69);
+const MD_REVWRAP: u64 = dbit(45);
+const MD_REVWRAP_EXT: u64 = dbit(1045);
 pub(crate) const MD_IGNORE_KEYPAD_NUMLOCK: u64 = dbit(1035);
 pub(crate) const MD_ALT_ESC_PREFIX: u64 = dbit(1036);
 pub(crate) const MD_GRAPHEME: u64 = dbit(2027);
@@ -2542,15 +2544,63 @@ impl Term {
         c.y = (c.y.saturating_add(n)).min(bot);
         c.pending = false;
     }
+    // Ghostty: without reverse wrap the cursor ignores the left margin; with
+    // mode 45 it wraps onto soft-wrapped rows above, and with mode 1045 it
+    // wraps across every row and from the top margin to the bottom one.
     fn cursor_left(&mut self, n: u16) {
-        let l = if cur!(self).x >= self.left {
-            self.left
-        } else {
+        let mut count = n.max(1);
+        let ext = self.mode(MD_REVWRAP_EXT);
+        if !self.mode(MD_WRAP) || !(ext || self.mode(MD_REVWRAP)) {
+            let c = &mut cur!(self);
+            c.x = c.x.saturating_sub(count);
+            c.pending = false;
+            return;
+        }
+        if cur!(self).pending {
+            count -= 1;
+            cur!(self).pending = false;
+        }
+        let (top, bot, right) = (self.top, self.bot, self.right);
+        let left = if cur!(self).x < self.left {
             0
+        } else {
+            self.left
         };
-        let c = &mut cur!(self);
-        c.x = c.x.saturating_sub(n).max(l);
-        c.pending = false;
+        if !ext && cur!(self).x == left && cur!(self).y <= top {
+            let c = &mut cur!(self);
+            c.x = left;
+            c.y = top;
+            return;
+        }
+        loop {
+            let c = &mut cur!(self);
+            let amount = (c.x - left).min(count);
+            count -= amount;
+            c.x -= amount;
+            if count == 0 {
+                break;
+            }
+            if c.y == top {
+                if !ext {
+                    break;
+                }
+                c.x = right;
+                c.y = bot;
+                count -= 1;
+                continue;
+            }
+            if c.y == 0 {
+                break;
+            }
+            let y = c.y;
+            if !ext && !self.arow_ro(y - 1).wrap() {
+                break;
+            }
+            let c = &mut cur!(self);
+            c.x = right;
+            c.y = y - 1;
+            count -= 1;
+        }
     }
     fn cursor_right(&mut self, n: u16) {
         let r = if cur!(self).x <= self.right {
@@ -2694,10 +2744,15 @@ impl Term {
                 }
                 // Like Ghostty, 1049 is not idempotent: set always saves the
                 // cursor and clears the alternate screen, reset always
-                // restores the primary screen's saved cursor.
+                // restores the primary screen's saved cursor. The clear drops
+                // the pending wrap, which survives only when the cursor is
+                // copied from the primary screen afterwards.
                 1049 => {
                     if on {
                         self.save_cursor();
+                        if self.alt {
+                            cur!(self).pending = false;
+                        }
                         self.switch_screen(true);
                         self.clear_alt();
                     } else {

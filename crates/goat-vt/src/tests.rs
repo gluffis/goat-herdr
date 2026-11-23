@@ -1640,3 +1640,44 @@ fn row_only_resize_keeps_soft_wrap_flags() {
     let rows = active_rows(&terminal);
     assert!(rows[0].1 && rows[1].2);
 }
+
+#[test]
+fn reverse_wrap_moves_the_cursor_onto_previous_rows() {
+    // Without reverse wrap, backspace stops at column 0 and ignores the left margin.
+    assert_eq!(cursor_after(10, 4, b"\r\nAB\x1b[5D"), (0, 1));
+    assert_eq!(
+        cursor_after(20, 3, b"\x1b[?69h\x1b[5;10s\x1b[8G\x1b[10D"),
+        (0, 0)
+    );
+    // Mode 45 follows soft wraps only; a pending wrap absorbs one step.
+    assert_eq!(
+        cursor_after(10, 4, b"\x1b[?45hABCDEFGHIJKL\x08\x08\x08"),
+        (9, 0)
+    );
+    assert_eq!(cursor_after(10, 4, b"\x1b[?45hABCDEFGHIJ\x1b[3D"), (7, 0));
+    assert_eq!(cursor_after(10, 4, b"\x1b[?45hAB\r\nCD\x1b[4D"), (0, 1));
+    assert_eq!(
+        cursor_after(10, 4, b"\x1b[?45hABCDEFGHIJKL\x1b[30D"),
+        (0, 0)
+    );
+    // It needs wraparound.
+    assert_eq!(
+        cursor_after(10, 4, b"\x1b[?45h\x1b[?7lABCDEFGHIJKL\x1b[5D"),
+        (4, 0)
+    );
+    // Mode 1045 crosses hard line breaks and wraps from the top margin to the bottom.
+    assert_eq!(cursor_after(10, 4, b"\x1b[?1045hAB\r\nCD\x1b[4D"), (8, 0));
+    assert_eq!(
+        cursor_after(10, 4, b"\x1b[?1045h\x1b[2;3r\x1b[2;1H\x1b[3D"),
+        (7, 2)
+    );
+}
+
+#[test]
+fn reentering_1049_from_the_alt_screen_drops_the_pending_wrap() {
+    assert_eq!(
+        cursor_after(10, 3, b"\x1b[?47h0123456789\x1b[?1049hl"),
+        (9, 0)
+    );
+    assert_eq!(cursor_after(10, 3, b"0123456789\x1b[?1049hl"), (1, 1));
+}
