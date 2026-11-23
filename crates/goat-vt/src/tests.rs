@@ -1360,3 +1360,148 @@ fn high_bytes_inside_escape_sequences_follow_the_c1_table() {
     // 8-bit CSI is honored inside an escape.
     assert_eq!(replies_for(b"\x1b\x9b6n"), vec![b"\x1b[1;1R".to_vec()]);
 }
+
+fn cursor_after(cols: u16, rows: u16, input: &[u8]) -> (u16, u16) {
+    let mut terminal = Terminal::new(cols, rows, 0).unwrap();
+    terminal.write(input);
+    let c = render_cursor(&terminal).viewport.unwrap();
+    (c.x, c.y)
+}
+
+fn sgr_report_after(input: &[u8]) -> String {
+    let mut bytes = input.to_vec();
+    bytes.extend_from_slice(b"\x1bP$qm\x1b\\");
+    let replies = replies_for(&bytes);
+    String::from_utf8(replies.concat()).unwrap()
+}
+
+#[test]
+fn csi_parameter_counts_follow_ghostty() {
+    let start = b"\x1b[3;5H";
+    let moved = |seq: &[u8]| cursor_after(10, 6, &[&start[..], seq].concat());
+    // Single-parameter commands ignore a second parameter, and colons are
+    // only valid in SGR. A trailing empty parameter does not count.
+    for seq in [&b"\x1b[;2A"[..], b"\x1b[2;3C", b"\x1b[2:3B", b"\x1b[1;1d"] {
+        assert_eq!(moved(seq), (4, 2), "{:?}", String::from_utf8_lossy(seq));
+    }
+    assert_eq!(moved(b"\x1b[2;A"), (4, 0));
+    // HPB and VPB move like CUB and CUU.
+    assert_eq!(moved(b"\x1b[2j"), (2, 2));
+    assert_eq!(moved(b"\x1b[2k"), (4, 0));
+    // Device status needs exactly one parameter.
+    assert!(replies_for(b"\x1b[6;2n").is_empty());
+    // DECSTBM with three parameters is ignored; `CSI n s` never saves.
+    assert_eq!(cursor_after(10, 6, b"\x1b[3;5H\x1b[2;;4r"), (4, 2));
+    assert_eq!(cursor_after(10, 6, b"\x1b[3;5H\x1b[2s\x1b[H\x1b[u"), (0, 0));
+}
+
+#[test]
+fn explicit_zero_counts_are_no_ops() {
+    for seq in [
+        &b"\x1b[0L"[..],
+        b"\x1b[0M",
+        b"\x1b[0P",
+        b"\x1b[0S",
+        b"\x1b[0T",
+    ] {
+        let mut terminal = Terminal::new(10, 3, 0).unwrap();
+        terminal.write(b"ab\r\ncd\x1b[H");
+        terminal.write(seq);
+        let rows = active_rows(&terminal);
+        assert_eq!(
+            (rows[0].0.as_str(), rows[1].0.as_str()),
+            ("ab", "cd"),
+            "{:?}",
+            String::from_utf8_lossy(seq)
+        );
+    }
+    // HPR/VPR 0 stay put but end a pending wrap.
+    assert_eq!(cursor_after(10, 3, b"abcdefghij\x1b[0aX"), (9, 0));
+    assert_eq!(cursor_after(20, 3, b"\x1b[0Ix"), (1, 0));
+}
+
+#[test]
+fn vertical_position_relative_ignores_scroll_margins() {
+    assert_eq!(cursor_after(10, 6, b"\x1b[1;2r\x1b[4e"), (0, 4));
+    assert_eq!(cursor_after(10, 6, b"\x1b[1;2r\x1b[4B"), (0, 1));
+}
+
+#[test]
+fn scroll_clear_moves_content_and_cursor_into_history() {
+    let mut terminal = Terminal::new(10, 4, 100).unwrap();
+    terminal.write(b"ab\r\n\x1b[22Jx");
+    assert_eq!(active_rows(&terminal)[0].0, "x");
+    let rows = terminal.screen_text_rows().unwrap();
+    assert_eq!(rows.len(), 5);
+    // When the cursor's own row scrolls away it lands at the top-left.
+    assert_eq!(cursor_after(10, 4, b"ab\r\ncd\x1b[22J"), (0, 0));
+}
+
+#[test]
+fn back_tab_keeps_pending_wrap_and_only_edge_wraps_are_soft() {
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"0123456789\x1b[Z123");
+    let rows = active_rows(&terminal);
+    assert_eq!(rows[0], ("0123456789".to_owned(), false, false));
+    assert_eq!(rows[1], ("123".to_owned(), false, false));
+}
+
+#[test]
+fn tab_clear_needs_its_parameter() {
+    // A bare `CSI g` is ignored, so the stop at column 8 survives.
+    assert_eq!(cursor_after(20, 2, b"\x1b[9G\x1b[g\r\t"), (8, 0));
+    assert_eq!(cursor_after(20, 2, b"\x1b[9G\x1b[0g\r\t"), (16, 0));
+}
+
+#[test]
+fn erase_only_unwraps_wrapped_rows_and_ignores_unknown_modes() {
+    // EL on an unwrapped row leaves the next row's continuation flag alone.
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"\x1b[2r\x1b[e\t89x\n\x1b[r\x1b[X");
+    assert!(active_rows(&terminal)[1].2);
+    // EL with an unknown mode keeps the pending wrap.
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"0123456789\x1b[4Kx");
+    let rows = active_rows(&terminal);
+    assert_eq!(rows[0], ("0123456789".to_owned(), true, false));
+    assert_eq!(rows[1].0, "x");
+}
+
+#[test]
+fn sgr_parameters_follow_ghostty() {
+    assert_eq!(sgr_report_after(b"\x1b[48;5;m"), "\x1bP1$r0;5m\x1b\\");
+    assert_eq!(sgr_report_after(b"\x1b[1;m"), "\x1bP1$r0;1m\x1b\\");
+    assert_eq!(sgr_report_after(b"\x1b[38;7m"), "\x1bP1$r0;7m\x1b\\");
+    assert_eq!(sgr_report_after(b"\x1b[1;8:2;9m"), "\x1bP1$r0;1;9m\x1b\\");
+    assert_eq!(sgr_report_after(b"\x1b[4:m"), "\x1bP1$r0m\x1b\\");
+    assert_eq!(sgr_report_after(b"\x1b[4:2:3;1m"), "\x1bP1$r0;1m\x1b\\");
+}
+
+#[test]
+fn decrqss_reports_sgr_and_ignores_long_requests() {
+    assert_eq!(
+        sgr_report_after(b"\x1b[1;2;3;4;5;7;8;9;53m"),
+        "\x1bP1$r0;1;2;3;4;53;5;7;8;9m\x1b\\"
+    );
+    assert_eq!(
+        sgr_report_after(b"\x1b[4:3;31;102m"),
+        "\x1bP1$r0;4:3;31;102m\x1b\\"
+    );
+    assert_eq!(
+        sgr_report_after(b"\x1b[38;2;1;2;3;48;5;200m"),
+        "\x1bP1$r0;38:2::1:2:3;48:5:200m\x1b\\"
+    );
+    assert!(replies_for(b"\x1bP$qmmm\x1b\\").is_empty());
+    assert_eq!(
+        replies_for(b"\x1bP$qmm\x1b\\"),
+        vec![b"\x1bP0$r\x1b\\".to_vec()]
+    );
+}
+
+#[test]
+fn screen_alignment_keeps_only_pen_colors() {
+    assert_eq!(
+        sgr_report_after(b"\x1b[1;4;91;42m\x1b#8"),
+        "\x1bP1$r0;91;42m\x1b\\"
+    );
+}

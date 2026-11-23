@@ -598,6 +598,67 @@ const EMOJI_MODIFIER_BASE: &[(u32, u32)] = &[
     (0x1FAF0, 0x1FAF8),
 ];
 
+/// The DECRQSS SGR report, in Ghostty's order and encoding
+/// (`Terminal.printAttributes`). The underline color is not reported.
+fn sgr_report(st: &Style) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("0");
+    let flag = |f: u16| st.flags & f != 0;
+    if flag(SF_BOLD) {
+        out.push_str(";1");
+    }
+    if flag(SF_FAINT) {
+        out.push_str(";2");
+    }
+    if flag(SF_ITALIC) {
+        out.push_str(";3");
+    }
+    match st.uline {
+        0 => {}
+        1 => out.push_str(";4"),
+        n => {
+            let _ = write!(out, ";4:{n}");
+        }
+    }
+    for (f, code) in [
+        (SF_OVERLINE, 53),
+        (SF_BLINK, 5),
+        (SF_INVERSE, 7),
+        (SF_INVISIBLE, 8),
+        (SF_STRIKE, 9),
+    ] {
+        if flag(f) {
+            let _ = write!(out, ";{code}");
+        }
+    }
+    for (c, base, bright, ext) in [(st.fg, 30, 90, 38), (st.bg, 40, 100, 48)] {
+        let v = c & 0xff_ffff;
+        match c & !0xff_ffff {
+            C_PAL if v >= 16 => {
+                let _ = write!(out, ";{ext}:5:{v}");
+            }
+            C_PAL if v >= 8 => {
+                let _ = write!(out, ";{}", bright + v - 8);
+            }
+            C_PAL => {
+                let _ = write!(out, ";{}", base + v);
+            }
+            C_RGB => {
+                let _ = write!(
+                    out,
+                    ";{ext}:2::{}:{}:{}",
+                    v >> 16,
+                    (v >> 8) & 0xff,
+                    v & 0xff
+                );
+            }
+            _ => {}
+        }
+    }
+    out.push('m');
+    out
+}
+
 fn is_emoji_modifier_base(c: u32) -> bool {
     in_ranges(EMOJI_MODIFIER_BASE, c)
 }
@@ -845,6 +906,9 @@ pub(crate) struct Term {
     params: [u16; 32],
     np: usize,
     colon: u32,
+    /// The CSI parameters end with a separator (an empty trailing parameter,
+    /// which Ghostty does not count).
+    trail_sep: bool,
     have_param: bool,
     inter: [u8; 2],
     ni: usize,
@@ -916,6 +980,7 @@ impl Term {
             params: [0; 32],
             np: 0,
             colon: 0,
+            trail_sep: false,
             have_param: false,
             inter: [0; 2],
             ni: 0,
@@ -1240,6 +1305,7 @@ impl Term {
         self.np = 0;
         self.params[0] = 0;
         self.colon = 0;
+        self.trail_sep = false;
         self.have_param = false;
         self.ni = 0;
         self.private = 0;
@@ -1300,12 +1366,14 @@ impl Term {
                 let p = &mut self.params[self.np];
                 *p = p.saturating_mul(10).saturating_add((b - b'0') as u16);
                 self.have_param = true;
+                self.trail_sep = false;
             }
             b';' | b':' => {
                 if b == b':' {
                     self.colon |= 1 << self.np;
                 }
                 self.have_param = true;
+                self.trail_sep = true;
                 if self.np < 31 {
                     self.np += 1;
                     self.params[self.np] = 0;
@@ -1433,7 +1501,7 @@ impl Term {
             }
             cur!(self).x = x;
         }
-        cur!(self).pending = false;
+        // Ghostty moves with Screen.cursorLeft here, which keeps a pending wrap.
     }
 
     // ------------------------------------------------ printing
@@ -1788,12 +1856,20 @@ impl Term {
     }
 
     fn print_wrap(&mut self) {
-        let y = cur!(self).y;
-        self.arow(y).flags |= RF_WRAP;
+        // Like Ghostty, only a wrap from the screen's last column is a soft
+        // wrap; wrapping at a right margin or after a back-tab moved the
+        // cursor off the edge just moves to the next line.
+        let (x, y) = (cur!(self).x, cur!(self).y);
+        let mark = x == self.cols - 1;
+        if mark {
+            self.arow(y).flags |= RF_WRAP;
+        }
         self.index();
         let l = self.left;
         let y2 = cur!(self).y;
-        self.arow(y2).flags |= RF_CONT;
+        if mark {
+            self.arow(y2).flags |= RF_CONT;
+        }
         let c = &mut cur!(self);
         c.x = l;
         c.pending = false;
@@ -1962,10 +2038,12 @@ impl Term {
     /// next row its continuation flag (EL 0/2, ECH, DCH in Ghostty).
     fn unwrap_row(&mut self, y: u16) {
         // Only touch rows whose flags change: arow() marks the row dirty, and
-        // EL runs constantly in TUIs.
-        if self.arow_ro(y).flags & RF_WRAP != 0 {
-            self.arow(y).flags &= !RF_WRAP;
+        // EL runs constantly in TUIs. Like Ghostty's cursorResetWrap, the next
+        // row keeps its continuation flag unless this row was wrapped.
+        if self.arow_ro(y).flags & RF_WRAP == 0 {
+            return;
         }
+        self.arow(y).flags &= !RF_WRAP;
         if y + 1 < self.rows && self.arow_ro(y + 1).flags & RF_CONT != 0 {
             self.arow(y + 1).flags &= !RF_CONT;
         }
@@ -2170,7 +2248,8 @@ impl Term {
                 self.clear_cells(cu.y, 0, cols, fill);
                 self.unwrap_row(cu.y);
             }
-            _ => {}
+            // Ghostty ignores other modes entirely, keeping a pending wrap.
+            _ => return,
         }
         cur!(self).pending = false;
     }
@@ -2210,6 +2289,18 @@ impl Term {
                 cur!(self).pending = false;
                 self.full_ver += 1;
             }
+            // Scroll the screen contents into history, then the rows are blank.
+            22 => {
+                if self.alt {
+                    for y in 0..self.rows {
+                        self.clear_row(y, fill);
+                    }
+                } else {
+                    self.scroll_clear();
+                }
+                cur!(self).pending = false;
+                self.full_ver += 1;
+            }
             3 if !self.alt => {
                 let rows = self.rows as usize;
                 let s = &mut self.scr[0];
@@ -2235,6 +2326,15 @@ impl Term {
         if let Some(l) = last {
             for _ in 0..=l {
                 self.push_line(self.rows - 1);
+            }
+            // The cursor stays on its row, which moved up with the content;
+            // if that row went into history it lands at the top-left.
+            let c = &mut cur!(self);
+            if c.y > l {
+                c.y -= l + 1;
+            } else {
+                c.y = 0;
+                c.x = 0;
             }
         }
     }
@@ -2502,13 +2602,24 @@ impl Term {
                     cur!(self).cs.g[slot] = set;
                 }
                 b'#' if b == b'8' => {
-                    // DECALN also resets origin mode (Ghostty).
+                    // DECALN also resets origin mode, and the pen keeps only
+                    // its colors, which the E cells take (Ghostty).
                     self.modes &= !MD_ORIGIN;
+                    let old = cur!(self).pen;
+                    let pen = Style {
+                        fg: old.fg,
+                        bg: old.bg,
+                        ..Style::default()
+                    };
+                    let pen_id = self.intern_style(&pen);
+                    cur!(self).pen = pen;
+                    cur!(self).pen_id = pen_id;
                     for y in 0..self.rows {
                         let cols = self.cols as usize;
                         let r = self.arow(y);
                         r.cells.clear();
-                        r.cells.resize(cols, Cell::mk('E' as u32, W_NARROW, 0, 0));
+                        r.cells
+                            .resize(cols, Cell::mk('E' as u32, W_NARROW, pen_id, 0));
                         r.gr = None;
                         r.flags = 0;
                     }
@@ -2609,12 +2720,40 @@ impl Term {
     fn csi_dispatch(&mut self, f: u8) {
         let pm = self.private;
         let i0 = if self.ni > 0 { self.inter[0] } else { 0 };
+        // Like Ghostty: colon separators are only valid for SGR, and the
+        // single-parameter commands ignore a sequence with more parameters.
+        if self.colon != 0 && f != b'm' {
+            return;
+        }
+        if self.np - usize::from(self.trail_sep) > 1
+            && i0 == 0
+            && (pm == 0 || (pm == b'?' && matches!(f, b'J' | b'K')))
+            && b"@ABCDEFGIJKLMPSTXZabdejk`".contains(&f)
+        {
+            return;
+        }
+        // For these an explicit 0 means zero (a no-op), not the default 1.
+        let count = if self.np == 0 { 1 } else { self.praw(0) };
+        if count == 0 && pm == 0 && i0 == 0 && b"ILMPSTZ".contains(&f) {
+            return;
+        }
         match (pm, i0, f) {
             (0, 0, b'@') => self.insert_blanks(self.p(0, 1)),
-            (0, 0, b'A') => self.cursor_up(self.p(0, 1)),
-            (0, 0, b'B') | (0, 0, b'e') => self.cursor_down(self.p(0, 1)),
-            (0, 0, b'C') | (0, 0, b'a') => self.cursor_right(self.p(0, 1)),
-            (0, 0, b'D') => self.cursor_left(self.p(0, 1)),
+            (0, 0, b'A') | (0, 0, b'k') => self.cursor_up(self.p(0, 1)),
+            (0, 0, b'B') => self.cursor_down(self.p(0, 1)),
+            (0, 0, b'C') => self.cursor_right(self.p(0, 1)),
+            // HPR/VPR position absolutely from the current cell like Ghostty:
+            // they ignore scroll margins and an explicit 0 only ends a
+            // pending wrap.
+            (0, 0, b'a') => {
+                let c = cur!(self);
+                self.set_cursor(c.y + 1, (c.x + 1).saturating_add(count));
+            }
+            (0, 0, b'e') => {
+                let c = cur!(self);
+                self.set_cursor((c.y + 1).saturating_add(count), c.x + 1);
+            }
+            (0, 0, b'D') | (0, 0, b'j') => self.cursor_left(self.p(0, 1)),
             (0, 0, b'E') => {
                 self.cursor_down(self.p(0, 1));
                 self.cr();
@@ -2683,6 +2822,8 @@ impl Term {
                 let col = cur!(self).x + 1 - if self.mode(MD_ORIGIN) { self.left } else { 0 };
                 self.set_cursor(self.p(0, 1), col.max(1));
             }
+            // TBC needs its parameter in Ghostty; a bare `CSI g` is ignored.
+            (0, 0, b'g') if self.np != 1 => {}
             (0, 0, b'g') => match self.praw(0) {
                 0 => {
                     let x = cur!(self).x as usize;
@@ -2711,6 +2852,7 @@ impl Term {
                     self.mok2 = false;
                 }
             }
+            (0, 0, b'n') | (b'?', 0, b'n') if self.np != 1 => {}
             (0, 0, b'n') => match self.praw(0) {
                 5 => self.reply("\x1b[0n"),
                 6 => {
@@ -2771,6 +2913,7 @@ impl Term {
                 }
             }
             (b'>', 0, b'q') => self.reply("\x1bP>|goat-herdr\x1b\\"),
+            (0, 0, b'r') if self.np - usize::from(self.trail_sep) > 2 => {}
             (0, 0, b'r') => {
                 let top = self.p(0, 1);
                 let bot = self.p(1, self.rows).min(self.rows);
@@ -2781,7 +2924,8 @@ impl Term {
                 }
             }
             (0, 0, b's') => {
-                if self.mode(MD_LRMARGIN) {
+                if self.np - usize::from(self.trail_sep) > 2 {
+                } else if self.mode(MD_LRMARGIN) {
                     let l = self.p(0, 1);
                     let r = self.p(1, self.cols).min(self.cols);
                     if l < r {
@@ -2789,7 +2933,7 @@ impl Term {
                         self.right = r - 1;
                         self.set_cursor(1, 1);
                     }
-                } else {
+                } else if self.np == 0 {
                     self.save_cursor();
                 }
             }
@@ -2875,24 +3019,45 @@ impl Term {
         if self.np == 0 {
             st = Style::default();
         }
-        let np = self.np;
+        // A trailing empty parameter (`CSI 1 ; m`) is not a parameter in
+        // Ghostty.
+        let np = self.np - usize::from(self.trail_sep && self.np > 1);
         let colon = |i: usize| self.colon & (1 << i) != 0;
         let mut i = 0;
         while i < np {
             let v = self.params[i];
             let mut next = i + 1;
+            // Like Ghostty, colon sub-parameters are only valid after 4, 38,
+            // 48 and 58; otherwise the whole colon group is ignored.
+            if colon(i) && !matches!(v, 4 | 38 | 48 | 58) {
+                let mut k = i + 1;
+                while k < np && colon(k) {
+                    k += 1;
+                }
+                i = k + 1;
+                continue;
+            }
             match v {
                 0 => st = Style::default(),
                 1 => st.flags |= SF_BOLD,
                 2 => st.flags |= SF_FAINT,
                 3 => st.flags |= SF_ITALIC,
                 4 => {
-                    if colon(i) && i + 1 < np {
+                    if !colon(i) {
+                        st.uline = 1;
+                    } else if i + 1 >= np {
+                        // `4:` with no style: ignored.
+                    } else if colon(i + 1) {
+                        // `4:x:...`: an unknown colon group, ignored.
+                        let mut k = i + 1;
+                        while k < np && colon(k) {
+                            k += 1;
+                        }
+                        next = k + 1;
+                    } else {
                         let u = self.params[i + 1];
                         st.uline = if u <= 5 { u as u8 } else { 1 };
                         next = i + 2;
-                    } else {
-                        st.uline = 1;
                     }
                 }
                 5 | 6 => st.flags |= SF_BLINK,
@@ -2958,9 +3123,9 @@ impl Term {
                                 );
                                 next = i + 5;
                             }
-                            _ => {
-                                next = np;
-                            }
+                            // Too few or unknown sub-parameters: like Ghostty,
+                            // skip only this attribute and parse the rest.
+                            _ => {}
                         }
                     }
                     if let Some(c) = col {
@@ -3160,11 +3325,15 @@ impl Term {
             return;
         }
         let buf = std::mem::take(&mut self.buf);
-        if buf.starts_with(b"$q") {
+        // Ghostty buffers at most two DECRQSS bytes and drops longer requests.
+        if buf.starts_with(b"$q") && buf.len() <= 4 {
             let q = &buf[2..];
             let r = match q {
                 b"r" => Some(format!("{};{}r", self.top + 1, self.bot + 1)),
-                b"m" => Some("0m".to_string()),
+                b"s" if self.mode(MD_LRMARGIN) => {
+                    Some(format!("{};{}s", self.left + 1, self.right + 1))
+                }
+                b"m" => Some(sgr_report(&cur!(self).pen)),
                 b" q" => {
                     let blink = self.mode(MD_BLINK);
                     let n = match self.cursor_style {
