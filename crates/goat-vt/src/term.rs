@@ -11,7 +11,7 @@
 use crate::input::{MouseEventMode, MouseFormat};
 use std::collections::{HashMap, VecDeque};
 use unicode_segmentation::GraphemeCursor;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 
 pub(crate) const W_NARROW: u8 = 0;
 pub(crate) const W_WIDE: u8 = 1;
@@ -307,31 +307,220 @@ pub(crate) fn cp_width(c: u32) -> u8 {
     if c == 0xFF9E || c == 0xFF9F {
         return 1;
     }
+    // Regional indicators are wide even alone (Ghostty); unicode-width says 1.
+    if (0x1F1E6..=0x1F1FF).contains(&c) {
+        return 2;
+    }
     match char::from_u32(c) {
         Some(ch) => ch.width().unwrap_or(0).min(2) as u8,
         None => 1,
     }
 }
 
-fn str2(a: char, b: char) -> usize {
-    let mut buf = [0u8; 8];
-    let la = a.encode_utf8(&mut buf).len();
-    let lb = b.encode_utf8(&mut buf[la..]).len();
-    std::str::from_utf8(&buf[..la + lb]).map_or(1, |s| s.width())
+/// Code points with an emoji variation sequence in Unicode 17.0
+/// emoji-variation-sequences.txt (Ghostty's `is_emoji_vs_base`).
+const EMOJI_VS_BASE: &[(u32, u32)] = &[
+    (0x23, 0x23),
+    (0x2A, 0x2A),
+    (0x30, 0x39),
+    (0xA9, 0xA9),
+    (0xAE, 0xAE),
+    (0x203C, 0x203C),
+    (0x2049, 0x2049),
+    (0x2122, 0x2122),
+    (0x2139, 0x2139),
+    (0x2194, 0x2199),
+    (0x21A9, 0x21AA),
+    (0x231A, 0x231B),
+    (0x2328, 0x2328),
+    (0x23CF, 0x23CF),
+    (0x23E9, 0x23F3),
+    (0x23F8, 0x23FA),
+    (0x24C2, 0x24C2),
+    (0x25AA, 0x25AB),
+    (0x25B6, 0x25B6),
+    (0x25C0, 0x25C0),
+    (0x25FB, 0x25FE),
+    (0x2600, 0x2604),
+    (0x260E, 0x260E),
+    (0x2611, 0x2611),
+    (0x2614, 0x2615),
+    (0x2618, 0x2618),
+    (0x261D, 0x261D),
+    (0x2620, 0x2620),
+    (0x2622, 0x2623),
+    (0x2626, 0x2626),
+    (0x262A, 0x262A),
+    (0x262E, 0x262F),
+    (0x2638, 0x263A),
+    (0x2640, 0x2640),
+    (0x2642, 0x2642),
+    (0x2648, 0x2653),
+    (0x265F, 0x2660),
+    (0x2663, 0x2663),
+    (0x2665, 0x2666),
+    (0x2668, 0x2668),
+    (0x267B, 0x267B),
+    (0x267E, 0x267F),
+    (0x2692, 0x2697),
+    (0x2699, 0x2699),
+    (0x269B, 0x269C),
+    (0x26A0, 0x26A1),
+    (0x26A7, 0x26A7),
+    (0x26AA, 0x26AB),
+    (0x26B0, 0x26B1),
+    (0x26BD, 0x26BE),
+    (0x26C4, 0x26C5),
+    (0x26C8, 0x26C8),
+    (0x26CE, 0x26CF),
+    (0x26D1, 0x26D1),
+    (0x26D3, 0x26D4),
+    (0x26E9, 0x26EA),
+    (0x26F0, 0x26F5),
+    (0x26F7, 0x26FA),
+    (0x26FD, 0x26FD),
+    (0x2702, 0x2702),
+    (0x2705, 0x2705),
+    (0x2708, 0x270D),
+    (0x270F, 0x270F),
+    (0x2712, 0x2712),
+    (0x2714, 0x2714),
+    (0x2716, 0x2716),
+    (0x271D, 0x271D),
+    (0x2721, 0x2721),
+    (0x2728, 0x2728),
+    (0x2733, 0x2734),
+    (0x2744, 0x2744),
+    (0x2747, 0x2747),
+    (0x274C, 0x274C),
+    (0x274E, 0x274E),
+    (0x2753, 0x2755),
+    (0x2757, 0x2757),
+    (0x2763, 0x2764),
+    (0x2795, 0x2797),
+    (0x27A1, 0x27A1),
+    (0x27B0, 0x27B0),
+    (0x27BF, 0x27BF),
+    (0x2934, 0x2935),
+    (0x2B05, 0x2B07),
+    (0x2B1B, 0x2B1C),
+    (0x2B50, 0x2B50),
+    (0x2B55, 0x2B55),
+    (0x3030, 0x3030),
+    (0x303D, 0x303D),
+    (0x3297, 0x3297),
+    (0x3299, 0x3299),
+    (0x1F004, 0x1F004),
+    (0x1F170, 0x1F171),
+    (0x1F17E, 0x1F17F),
+    (0x1F202, 0x1F202),
+    (0x1F21A, 0x1F21A),
+    (0x1F22F, 0x1F22F),
+    (0x1F237, 0x1F237),
+    (0x1F30D, 0x1F30F),
+    (0x1F315, 0x1F315),
+    (0x1F31C, 0x1F31C),
+    (0x1F321, 0x1F321),
+    (0x1F324, 0x1F32C),
+    (0x1F336, 0x1F336),
+    (0x1F378, 0x1F378),
+    (0x1F37D, 0x1F37D),
+    (0x1F393, 0x1F393),
+    (0x1F396, 0x1F397),
+    (0x1F399, 0x1F39B),
+    (0x1F39E, 0x1F39F),
+    (0x1F3A7, 0x1F3A7),
+    (0x1F3AC, 0x1F3AE),
+    (0x1F3C2, 0x1F3C2),
+    (0x1F3C4, 0x1F3C4),
+    (0x1F3C6, 0x1F3C6),
+    (0x1F3CA, 0x1F3CE),
+    (0x1F3D4, 0x1F3E0),
+    (0x1F3ED, 0x1F3ED),
+    (0x1F3F3, 0x1F3F3),
+    (0x1F3F5, 0x1F3F5),
+    (0x1F3F7, 0x1F3F7),
+    (0x1F408, 0x1F408),
+    (0x1F415, 0x1F415),
+    (0x1F41F, 0x1F41F),
+    (0x1F426, 0x1F426),
+    (0x1F43F, 0x1F43F),
+    (0x1F441, 0x1F442),
+    (0x1F446, 0x1F449),
+    (0x1F44D, 0x1F44E),
+    (0x1F453, 0x1F453),
+    (0x1F46A, 0x1F46A),
+    (0x1F47D, 0x1F47D),
+    (0x1F4A3, 0x1F4A3),
+    (0x1F4B0, 0x1F4B0),
+    (0x1F4B3, 0x1F4B3),
+    (0x1F4BB, 0x1F4BB),
+    (0x1F4BF, 0x1F4BF),
+    (0x1F4CB, 0x1F4CB),
+    (0x1F4DA, 0x1F4DA),
+    (0x1F4DF, 0x1F4DF),
+    (0x1F4E4, 0x1F4E6),
+    (0x1F4EA, 0x1F4ED),
+    (0x1F4F7, 0x1F4F7),
+    (0x1F4F9, 0x1F4FB),
+    (0x1F4FD, 0x1F4FD),
+    (0x1F508, 0x1F508),
+    (0x1F50D, 0x1F50D),
+    (0x1F512, 0x1F513),
+    (0x1F549, 0x1F54A),
+    (0x1F550, 0x1F567),
+    (0x1F56F, 0x1F570),
+    (0x1F573, 0x1F579),
+    (0x1F587, 0x1F587),
+    (0x1F58A, 0x1F58D),
+    (0x1F590, 0x1F590),
+    (0x1F5A5, 0x1F5A5),
+    (0x1F5A8, 0x1F5A8),
+    (0x1F5B1, 0x1F5B2),
+    (0x1F5BC, 0x1F5BC),
+    (0x1F5C2, 0x1F5C4),
+    (0x1F5D1, 0x1F5D3),
+    (0x1F5DC, 0x1F5DE),
+    (0x1F5E1, 0x1F5E1),
+    (0x1F5E3, 0x1F5E3),
+    (0x1F5E8, 0x1F5E8),
+    (0x1F5EF, 0x1F5EF),
+    (0x1F5F3, 0x1F5F3),
+    (0x1F5FA, 0x1F5FA),
+    (0x1F610, 0x1F610),
+    (0x1F687, 0x1F687),
+    (0x1F68D, 0x1F68D),
+    (0x1F691, 0x1F691),
+    (0x1F694, 0x1F694),
+    (0x1F698, 0x1F698),
+    (0x1F6AD, 0x1F6AD),
+    (0x1F6B2, 0x1F6B2),
+    (0x1F6B9, 0x1F6BA),
+    (0x1F6BC, 0x1F6BC),
+    (0x1F6CB, 0x1F6CB),
+    (0x1F6CD, 0x1F6CF),
+    (0x1F6E0, 0x1F6E5),
+    (0x1F6E9, 0x1F6E9),
+    (0x1F6F0, 0x1F6F0),
+    (0x1F6F3, 0x1F6F3),
+];
+
+fn in_ranges(table: &[(u32, u32)], c: u32) -> bool {
+    table
+        .binary_search_by(|&(a, b)| {
+            if c < a {
+                std::cmp::Ordering::Greater
+            } else if c > b {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
 }
 
 pub(crate) fn emoji_vs_base(c: u32) -> bool {
-    let Some(ch) = char::from_u32(c) else {
-        return false;
-    };
-    if c < 0x23 {
-        return false;
-    }
-    if cp_width(c) == 2 {
-        str2(ch, '\u{FE0E}') == 1
-    } else {
-        str2(ch, '\u{FE0F}') == 2
-    }
+    in_ranges(EMOJI_VS_BASE, c)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -353,14 +542,75 @@ pub(crate) fn width_effect(prev: u32, cp: u32) -> Effect {
             Effect::Narrow
         };
     }
+    // Skin-tone modifiers are wide alone but zero-width inside a grapheme,
+    // so they never widen their base (Ghostty's width_zero_in_grapheme).
+    if (0x1F3FB..=0x1F3FF).contains(&cp) {
+        return Effect::NoChange;
+    }
     if cp_width(cp) != 0 {
         return Effect::Wide;
     }
     Effect::NoChange
 }
 
+/// Emoji_Modifier_Base ranges from Unicode 17.0 emoji-data.txt (the data
+/// Ghostty's uucode tables are built from).
+const EMOJI_MODIFIER_BASE: &[(u32, u32)] = &[
+    (0x261D, 0x261D),
+    (0x26F9, 0x26F9),
+    (0x270A, 0x270D),
+    (0x1F385, 0x1F385),
+    (0x1F3C2, 0x1F3C4),
+    (0x1F3C7, 0x1F3C7),
+    (0x1F3CA, 0x1F3CC),
+    (0x1F442, 0x1F443),
+    (0x1F446, 0x1F450),
+    (0x1F466, 0x1F478),
+    (0x1F47C, 0x1F47C),
+    (0x1F481, 0x1F483),
+    (0x1F485, 0x1F487),
+    (0x1F48F, 0x1F48F),
+    (0x1F491, 0x1F491),
+    (0x1F4AA, 0x1F4AA),
+    (0x1F574, 0x1F575),
+    (0x1F57A, 0x1F57A),
+    (0x1F590, 0x1F590),
+    (0x1F595, 0x1F596),
+    (0x1F645, 0x1F647),
+    (0x1F64B, 0x1F64F),
+    (0x1F6A3, 0x1F6A3),
+    (0x1F6B4, 0x1F6B6),
+    (0x1F6C0, 0x1F6C0),
+    (0x1F6CC, 0x1F6CC),
+    (0x1F90C, 0x1F90C),
+    (0x1F90F, 0x1F90F),
+    (0x1F918, 0x1F91F),
+    (0x1F926, 0x1F926),
+    (0x1F930, 0x1F939),
+    (0x1F93C, 0x1F93E),
+    (0x1F977, 0x1F977),
+    (0x1F9B5, 0x1F9B6),
+    (0x1F9B8, 0x1F9B9),
+    (0x1F9BB, 0x1F9BB),
+    (0x1F9CD, 0x1F9CF),
+    (0x1F9D1, 0x1F9DD),
+    (0x1FAC3, 0x1FAC5),
+    (0x1FAF0, 0x1FAF8),
+];
+
+fn is_emoji_modifier_base(c: u32) -> bool {
+    in_ranges(EMOJI_MODIFIER_BASE, c)
+}
+
 /// True if a grapheme boundary exists between the cluster `prev` and `c`.
+///
+/// UAX #29 with Ghostty's (uucode's) UTS #51 tailoring: a skin-tone modifier
+/// only joins when the code point right before it is an Emoji_Modifier_Base.
 pub(crate) fn is_break(scratch: &mut String, prev: &[u32], c: u32) -> bool {
+    if (0x1F3FB..=0x1F3FF).contains(&c) && !prev.last().is_some_and(|&p| is_emoji_modifier_base(p))
+    {
+        return true;
+    }
     scratch.clear();
     for &p in prev {
         scratch.push(char::from_u32(p).unwrap_or('\u{FFFD}'));
@@ -886,6 +1136,17 @@ impl Term {
                         self.utf_need = 0;
                         self.print(0xFFFD);
                         continue; // reprocess byte
+                    }
+                }
+                // High bytes inside escape, CSI and SOS/PM/APC sequences
+                // follow Ghostty's parse table: 0x80-0x9F are C1 controls
+                // (ESC + b-0x40) and 0xA0-0xFF are ignored. OSC and DCS
+                // keep them as UTF-8 payload.
+                St::Esc | St::Csi | St::CsiIgnore | St::Str if b >= 0x80 => {
+                    if b <= 0x9f {
+                        self.st = St::Esc;
+                        self.ni = 0;
+                        self.esc_byte(b - 0x40);
                     }
                 }
                 St::Esc => self.esc_byte(b),
@@ -1468,6 +1729,9 @@ impl Term {
             row.fit(cols);
         }
         let old = row.cells[x];
+        // A wide char at column 0 being replaced by something narrower.
+        let breaks_col0_wide = (old.wide() == W_WIDE && wide != W_WIDE && x == 0)
+            || (old.wide() == W_TAIL && wide != W_TAIL && x == 1);
         if old.wide() != wide {
             match old.wide() {
                 W_WIDE => {
@@ -1488,6 +1752,39 @@ impl Term {
             row.clear_gr(x);
         }
         row.cells[x] = Cell::mk(c, wide, pen, link);
+        if breaks_col0_wide {
+            self.clear_spacer_head_above(cu.y);
+        }
+    }
+
+    /// When the wide char at column 0 of row y goes away, the spacer head
+    /// left at the end of the row above (where it didn't fit) becomes a plain
+    /// blank, as in Ghostty.
+    fn clear_spacer_head_above(&mut self, y: u16) {
+        if y == 0 {
+            return;
+        }
+        let last = self.cols as usize - 1;
+        if self
+            .arow_ro(y - 1)
+            .cells
+            .get(last)
+            .is_some_and(|c| c.wide() == W_HEAD)
+        {
+            let row = self.arow(y - 1);
+            row.cells[last] = BLANK;
+            row.clear_gr(last);
+        }
+    }
+
+    /// True if an edit starting at column x destroys a wide char at column 0.
+    fn edit_breaks_col0_wide(&self, y: u16, x: u16) -> bool {
+        x <= 1
+            && self
+                .arow_ro(y)
+                .cells
+                .first()
+                .is_some_and(|c| c.wide() == W_WIDE)
     }
 
     fn print_wrap(&mut self) {
@@ -1520,14 +1817,17 @@ impl Term {
     fn reverse_index(&mut self) {
         let y = cur!(self).y;
         if y == self.top {
+            // Scrolling keeps a pending wrap; moving up clears it (Ghostty).
             let x = cur!(self).x;
             if x >= self.left && x <= self.right {
                 self.scroll_down_region(self.top, 1);
             }
-        } else if y > 0 {
-            cur!(self).y -= 1;
+        } else {
+            if y > 0 {
+                cur!(self).y -= 1;
+            }
+            cur!(self).pending = false;
         }
-        cur!(self).pending = false;
     }
 
     fn full_width(&self) -> bool {
@@ -1807,6 +2107,9 @@ impl Term {
             return;
         }
         self.unwrap_row(cu.y);
+        if self.edit_breaks_col0_wide(cu.y, cu.x) {
+            self.clear_spacer_head_above(cu.y);
+        }
         let x = cu.x as usize;
         let rr = self.right as usize + 1;
         let n = (n as usize).min(rr - x);
@@ -2118,14 +2421,15 @@ impl Term {
                         self.restore_cursor();
                     }
                 }
+                // Like Ghostty, 1049 is not idempotent: set always saves the
+                // cursor and clears the alternate screen, reset always
+                // restores the primary screen's saved cursor.
                 1049 => {
                     if on {
-                        if !self.alt {
-                            self.save_cursor();
-                            self.switch_screen(true);
-                            self.clear_alt();
-                        }
-                    } else if self.alt {
+                        self.save_cursor();
+                        self.switch_screen(true);
+                        self.clear_alt();
+                    } else {
                         self.switch_screen(false);
                         self.restore_cursor();
                     }
@@ -2198,8 +2502,8 @@ impl Term {
                     cur!(self).cs.g[slot] = set;
                 }
                 b'#' if b == b'8' => {
-                    let st = cur!(self).pen_id;
-                    let _ = st;
+                    // DECALN also resets origin mode (Ghostty).
+                    self.modes &= !MD_ORIGIN;
                     for y in 0..self.rows {
                         let cols = self.cols as usize;
                         let r = self.arow(y);
@@ -2355,6 +2659,9 @@ impl Term {
                 let cu = cur!(self);
                 let fill = self.blank_cell();
                 let n = self.p(0, 1) as usize;
+                if self.edit_breaks_col0_wide(cu.y, cu.x) {
+                    self.clear_spacer_head_above(cu.y);
+                }
                 self.clear_cells(cu.y, cu.x as usize, cu.x as usize + n, fill);
                 self.unwrap_row(cu.y);
                 cur!(self).pending = false;

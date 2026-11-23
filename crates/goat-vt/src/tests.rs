@@ -1231,3 +1231,132 @@ fn device_attribute_and_mode_queries_match_ghostty() {
         );
     }
 }
+
+fn row_cells(terminal: &Terminal, y: usize) -> Vec<(CellWide, String)> {
+    let rows = terminal.screen_text_rows().unwrap();
+    let active = terminal.rows().unwrap() as usize;
+    rows[rows.len() - active + y]
+        .cells
+        .iter()
+        .map(|c| {
+            let text = c
+                .graphemes
+                .iter()
+                .copied()
+                .filter_map(char::from_u32)
+                .collect();
+            (c.wide, text)
+        })
+        .collect()
+}
+
+fn cursor_x_after(input: &str) -> u16 {
+    let mut terminal = Terminal::new(20, 2, 0).unwrap();
+    terminal.write(input.as_bytes());
+    render_cursor(&terminal).viewport.unwrap().x
+}
+
+#[test]
+fn alternate_screen_1049_clears_alt_and_restores_cursor() {
+    // F11: entering 1049 while already on the alternate screen clears it.
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"ab\x1b[?47hjunk\x1b[?1049hx");
+    assert_eq!(terminal.active_screen().unwrap(), ActiveScreen::Alternate);
+    let cells = row_cells(&terminal, 0);
+    assert!(cells[..6].iter().all(|(_, text)| text.trim().is_empty()));
+    assert_eq!(cells[6].1, "x");
+
+    // Leaving 1049 restores the saved cursor, even from the primary screen.
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"\x1b[2;2H\x1b7\x1b[3;4H\x1b[?1049l");
+    let cursor = render_cursor(&terminal).viewport.unwrap();
+    assert_eq!((cursor.x, cursor.y), (1, 1));
+}
+
+#[test]
+fn screen_alignment_resets_origin_mode() {
+    let mut terminal = Terminal::new(10, 4, 0).unwrap();
+    terminal.write(b"\x1b[2;3r\x1b[?6h\x1b#8\x1b[Hx");
+    let cursor = render_cursor(&terminal).viewport.unwrap();
+    assert_eq!((cursor.x, cursor.y), (1, 0));
+}
+
+#[test]
+fn reverse_index_keeps_pending_wrap_at_the_top_margin() {
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"abcdefghij\x1bMx");
+    // The row scrolls down, the wrap stays pending, and `x` wraps onto the
+    // shifted row's first cell.
+    let rows = active_rows(&terminal);
+    assert_eq!(rows[0], (String::new(), true, false));
+    assert_eq!(rows[1], ("xbcdefghij".to_owned(), false, true));
+}
+
+#[test]
+fn mouse_tracking_includes_x10_mode() {
+    for mode in [9, 1000, 1002, 1003] {
+        let mut terminal = Terminal::new(10, 2, 0).unwrap();
+        assert!(!terminal.mouse_tracking_enabled().unwrap());
+        terminal.write(format!("\x1b[?{mode}h").as_bytes());
+        assert!(terminal.mouse_tracking_enabled().unwrap(), "mode {mode}");
+    }
+}
+
+#[test]
+fn skin_tone_modifier_joins_only_an_emoji_modifier_base() {
+    // Joins a modifier base; a text-presentation base stays narrow.
+    assert_eq!(cursor_x_after("👍🏽"), 2);
+    assert_eq!(cursor_x_after("☝🏽"), 1);
+    // Anywhere else it is its own wide swatch.
+    for base in ["a", "😀", "漢", " "] {
+        let base_width = cursor_x_after(base);
+        assert_eq!(
+            cursor_x_after(&format!("{base}🏽")),
+            base_width + 2,
+            "{base}"
+        );
+    }
+    assert_eq!(unicode_grapheme_width(&[0x61, 0x1F3FD]), (1, 1));
+    assert_eq!(unicode_grapheme_width(&[0x1F44D, 0x1F3FD]), (2, 2));
+}
+
+#[test]
+fn regional_indicators_are_wide_alone_and_pair_up() {
+    assert_eq!(cursor_x_after("🇷"), 2);
+    assert_eq!(cursor_x_after("🇸🇪"), 2);
+    assert_eq!(cursor_x_after("🇸🇪🇷"), 4);
+}
+
+#[test]
+fn breaking_a_wrapped_wide_char_clears_the_spacer_head() {
+    for edit in [&b"\rX"[..], b"\r\x1b[CX", b"\r\x1b[X", b"\r\x1b[P"] {
+        let mut terminal = Terminal::new(10, 3, 0).unwrap();
+        terminal.write("123456789界".as_bytes());
+        assert_eq!(row_cells(&terminal, 0)[9].0, CellWide::SpacerHead);
+        terminal.write(edit);
+        assert_eq!(
+            row_cells(&terminal, 0)[9].0,
+            CellWide::Narrow,
+            "{:?}",
+            String::from_utf8_lossy(edit)
+        );
+    }
+    // Replacing it with another wide char keeps the head.
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write("123456789界\r漢".as_bytes());
+    assert_eq!(row_cells(&terminal, 0)[9].0, CellWide::SpacerHead);
+}
+
+#[test]
+fn high_bytes_inside_escape_sequences_follow_the_c1_table() {
+    // A UTF-8 lead byte after ESC is ignored; the next byte ends the escape.
+    let mut terminal = Terminal::new(10, 2, 0).unwrap();
+    terminal.write(b"a\x1b\xc3\xa9bc");
+    assert_eq!(active_rows(&terminal)[0].0, "ac");
+    // 0x9A acts as a C1 control and ends the escape, then 0xA0 is invalid UTF-8.
+    let mut terminal = Terminal::new(10, 2, 0).unwrap();
+    terminal.write(b"a\x1b\xe2\x9a\xa0b");
+    assert_eq!(active_rows(&terminal)[0].0, "a\u{FFFD}b");
+    // 8-bit CSI is honored inside an escape.
+    assert_eq!(replies_for(b"\x1b\x9b6n"), vec![b"\x1b[1;1R".to_vec()]);
+}

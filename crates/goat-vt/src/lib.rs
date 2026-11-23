@@ -528,8 +528,13 @@ impl Terminal {
         Ok(self.t.screen().kitty_flags())
     }
 
+    /// True while any mouse tracking mode (9, 1000, 1002, 1003) is set, as
+    /// libghostty reports it, even if resetting another mode cleared the
+    /// encoder's current event mode.
     pub fn mouse_tracking_enabled(&self) -> Result<bool, Error> {
-        Ok(self.t.mouse_event != input::MouseEventMode::None)
+        Ok([9, 1000, 1002, 1003]
+            .into_iter()
+            .any(|m| self.t.get_mode(m, false) == Some(true)))
     }
 
     pub fn modify_other_keys_enabled(&self) -> Result<bool, Error> {
