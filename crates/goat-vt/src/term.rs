@@ -2390,6 +2390,23 @@ impl Term {
         self.push_line_with(bot, fill);
     }
 
+    /// ED 22 on the alt screen: the top row stays as alt history (Ghostty's
+    /// page keeps it although the screen has no scrollback). History is capped
+    /// near the capacity of Ghostty's first page, where it would start
+    /// pruning.
+    fn push_alt_history(&mut self) {
+        let cols = self.cols as usize;
+        self.ver += 1;
+        let v = self.ver;
+        // std_capacity (215x215) grid bytes over the bytes of one row.
+        let cap = (371_520 / (8 + 8 * cols)).max(self.rows as usize);
+        let s = &mut self.scr[1];
+        s.lines.push_back(Row::new(cols, BLANK, v));
+        while s.lines.len() > cap {
+            s.lines.pop_front();
+        }
+    }
+
     /// Scroll the top row into history, adding a row of `fill` at `bot`.
     fn push_line_with(&mut self, bot: u16, fill: Cell) {
         let rows = self.rows as usize;
@@ -2820,7 +2837,14 @@ impl Term {
                 cur!(self).pending = false;
                 self.full_ver += 1;
             }
-            3 if !self.alt => {
+            3 if self.alt => {
+                let rows = self.rows as usize;
+                let s = &mut self.scr[1];
+                let n = s.lines.len() - rows;
+                s.lines.drain(..n);
+                self.full_ver += 1;
+            }
+            3 => {
                 let rows = self.rows as usize;
                 let s = &mut self.scr[0];
                 let n = s.lines.len() - rows;
@@ -2861,9 +2885,14 @@ impl Term {
         }
         if let Some(l) = last {
             // Ghostty grows the page list here: the new rows are plain
-            // blanks, not BCE fills.
+            // blanks, not BCE fills. On the alt screen (no scrollback) the
+            // rows still stay in its page as history until a resize or ED 3.
             for _ in 0..=l {
-                self.push_line_with(self.rows - 1, BLANK);
+                if self.alt {
+                    self.push_alt_history();
+                } else {
+                    self.push_line_with(self.rows - 1, BLANK);
+                }
             }
             // The cursor stays on its row, which moved up with the content;
             // if that row went into history it lands at the top-left.
