@@ -2190,3 +2190,79 @@ fn vs16_widening_keeps_a_pending_wrap() {
     assert_eq!(rows[1].0.trim_end(), "ü");
     assert_eq!(terminal.cursor_y().unwrap(), 1);
 }
+
+/// Basic data of cell (x, y) of the screen.
+fn cell_at(terminal: &Terminal, x: usize, y: usize) -> (bool, Option<CellColor>, bool) {
+    let mut render_state = RenderState::new().unwrap();
+    render_state.update(terminal).unwrap();
+    let mut row_iterator = RowIterator::new().unwrap();
+    let mut rows = render_state
+        .populate_row_iterator(&mut row_iterator)
+        .unwrap();
+    let mut row_cells = RowCells::new().unwrap();
+    for _ in 0..=y {
+        assert!(rows.next());
+    }
+    let mut cells = rows.populate_cells(&mut row_cells).unwrap();
+    for _ in 0..=x {
+        assert!(cells.next());
+    }
+    let basic = cells.basic_data().unwrap();
+    (
+        basic.has_styling,
+        cells.content_bg_color().unwrap(),
+        basic.style.italic,
+    )
+}
+
+#[test]
+fn reflow_copies_the_first_cell_of_the_first_row() {
+    // SU inside a left margin clears the wide char at column 0 but keeps its
+    // style; Ghostty's viewport pin copies that cell through the reflow.
+    let mut terminal = Terminal::new(33, 3, 0).unwrap();
+    terminal.write("\x1b[?69h\x1b[3m\x1b[2s漢\n\x1b[S".as_bytes());
+    terminal.resize(40, 3, 8, 16).unwrap();
+    let (styled, _, italic) = cell_at(&terminal, 0, 0);
+    assert!(styled && italic);
+}
+
+#[test]
+fn carriage_return_in_origin_mode_goes_to_the_left_margin() {
+    // The scroll-clear ED 2 (prompt on the bottom row) moves the cursor to
+    // column 0, left of the margin; with origin mode on, CR still returns to
+    // the left margin.
+    let mut terminal = Terminal::new(20, 3, 4 << 20).unwrap();
+    terminal.write(b"\x1b[3;1H\x1b]133;A\x1b\\x\x1b[?69h\x1b[8s\x1b[?6h\x1b[2J\r");
+    let cursor = render_cursor(&terminal).viewport.unwrap();
+    assert_eq!((cursor.x, cursor.y), (7, 0));
+}
+
+#[test]
+fn cursor_wide_tail_follows_the_cell_to_its_left() {
+    // A non-reflow shrink leaves a tailless wide char; after growing back,
+    // a cursor right of it still reports wide_tail like Ghostty.
+    let mut terminal = Terminal::new(80, 3, 0).unwrap();
+    terminal.write("\x1b[?1049habcdefg漢".as_bytes());
+    terminal.resize(8, 4, 8, 16).unwrap();
+    terminal.resize(80, 3, 8, 16).unwrap();
+    terminal.write(b"\x1b[1;9H");
+    let cursor = render_cursor(&terminal).viewport.unwrap();
+    assert_eq!(cursor.x, 8);
+    assert!(cursor.wide_tail);
+}
+
+#[test]
+fn wide_wrap_inside_a_right_margin_leaves_a_styled_blank() {
+    // The blank left at the margin when a wide char wraps carries the pen's
+    // style, not a BCE background.
+    for input in [
+        "\x1b[?69h\x1b[42m\x1b[;7s\x1b[1;7H🇷",
+        "\x1b[?69h\x1b[42m\x1b[;7s\x1b[1;7H⚠\u{fe0f}",
+    ] {
+        let mut terminal = Terminal::new(20, 3, 0).unwrap();
+        terminal.write(input.as_bytes());
+        let (styled, content_bg, _) = cell_at(&terminal, 6, 0);
+        assert!(styled, "{input:?}");
+        assert_eq!(content_bg, None, "{input:?}");
+    }
+}

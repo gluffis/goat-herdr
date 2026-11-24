@@ -1110,9 +1110,11 @@ impl RenderState {
         let abs = t.base() + cur.y as usize;
         let viewport = if abs >= top && abs < top + t.rows as usize {
             let y = (abs - top) as u16;
-            let tail = t
-                .line(abs)
-                .is_some_and(|r| r.cell(cur.x as usize).wide() == W_TAIL);
+            // Ghostty checks whether the cell left of the cursor is wide, so a
+            // wide char left without a tail (non-reflow shrink) still counts.
+            let tail = cur.x > 0
+                && t.line(abs)
+                    .is_some_and(|r| r.cell(cur.x as usize - 1).wide() == W_WIDE);
             Some(CursorViewport {
                 x: cur.x,
                 y,

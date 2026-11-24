@@ -1837,7 +1837,8 @@ impl Term {
     }
 
     fn cr(&mut self) {
-        let l = if cur!(self).x >= self.left {
+        // In origin mode Ghostty always returns to the left margin.
+        let l = if self.mode(MD_ORIGIN) || cur!(self).x >= self.left {
             self.left
         } else {
             0
@@ -2110,6 +2111,10 @@ impl Term {
                                 c.set_wide(w);
                                 c
                             };
+                            if w == W_NARROW {
+                                // A styled blank, not a BCE background.
+                                cell.set_narrow_blank();
+                            }
                         }
                         cur!(self).x = px;
                         cur!(self).pending = false;
@@ -2208,7 +2213,14 @@ impl Term {
         if old.has_gr() {
             row.clear_gr(x);
         }
-        row.cells[x] = Cell::mk(c, wide, pen, link);
+        let mut cell = Cell::mk(c, wide, pen, link);
+        if c == 0 && wide == W_NARROW {
+            // A printed blank (wide char wrapping inside a right margin)
+            // carries the pen's style, not a BCE background (Ghostty's
+            // printCell(0, .narrow)).
+            cell.set_narrow_blank();
+        }
+        row.cells[x] = cell;
         if breaks_col0_wide {
             self.clear_spacer_head_above(cu.y);
         }
@@ -4703,6 +4715,11 @@ fn reflow_lines(
                 // writes its first cell.
                 if e == 0 && r.flags & RF_PROMPT_ANY != 0 {
                     e = 1;
+                }
+                // The viewport pin at (0, 0) of the screen's first row makes
+                // Ghostty copy that row's first cell, style included.
+                if viewport_row && start == 0 {
+                    e = e.max(1);
                 }
                 let trimmed = e;
                 for (i, px) in pin_x.iter_mut().enumerate() {
