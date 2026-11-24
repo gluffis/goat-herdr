@@ -57,6 +57,12 @@ impl Cell {
     fn set_wide(&mut self, w: u8) {
         self.c = (self.c & !(3 << 21)) | ((w as u32) << 21);
     }
+    /// Whether this blank is a styled cell without text (PEN_BLANK) rather
+    /// than a background fill.
+    #[inline]
+    pub(crate) fn pen_blank(self) -> bool {
+        self.c & PEN_BLANK != 0
+    }
     /// Turn a spacer or cleared wide char into a narrow empty cell that keeps
     /// its style.
     fn set_narrow_blank(&mut self) {
@@ -231,6 +237,16 @@ impl Style {
     #[inline]
     pub fn is_default(&self) -> bool {
         *self == Style::default()
+    }
+    /// A style that only sets a background (what a BCE fill carries).
+    #[inline]
+    pub fn bg_only(&self) -> bool {
+        self.bg != C_NONE
+            && *self
+                == Style {
+                    bg: self.bg,
+                    ..Default::default()
+                }
     }
 }
 

@@ -1359,13 +1359,34 @@ impl<'a> RowCellIter<'a> {
         Ok(c.cp() == 0 && c.wide() == 0 && c.s == 0 && c.l == 0)
     }
 
+    /// The background of a BCE fill: a blank narrow cell whose style only
+    /// sets a background. Ghostty stores these as bg_color content with no
+    /// style, so they report no styling and a content background.
+    fn bce_bg(&self, c: term::Cell) -> Option<u32> {
+        if c.cp() != 0 || c.wide() != 0 || c.s == 0 || c.l != 0 || c.pen_blank() {
+            return None;
+        }
+        let st = self.style_ref(c.s);
+        st.bg_only().then_some(st.bg)
+    }
+
+    /// The style id as Ghostty reports it (none for a BCE fill).
+    fn style_id(&self, c: term::Cell) -> u16 {
+        if self.bce_bg(c).is_some() {
+            0
+        } else {
+            c.s
+        }
+    }
+
     pub fn basic_data(&self) -> Result<CellBasicData, Error> {
         let c = self.cell()?;
+        let s = self.style_id(c);
         Ok(CellBasicData {
             wide: CellWide::from_raw(c.wide()),
             has_hyperlink: c.l != 0,
-            has_styling: c.s != 0,
-            style: self.style_ref(c.s).into(),
+            has_styling: s != 0,
+            style: self.style_ref(s).into(),
         })
     }
 
@@ -1378,14 +1399,14 @@ impl<'a> RowCellIter<'a> {
     }
 
     pub fn style(&self) -> Result<CellStyle, Error> {
-        Ok(self.style_ref(self.cell()?.s).into())
+        let c = self.cell()?;
+        Ok(self.style_ref(self.style_id(c)).into())
     }
 
-    /// Background-only cells are stored as styled blanks, so there is never a
-    /// separate content background.
+    /// The background of a BCE fill, which Ghostty stores as cell content.
     pub fn content_bg_color(&self) -> Result<Option<CellColor>, Error> {
-        self.cell()?;
-        Ok(None)
+        let c = self.cell()?;
+        Ok(self.bce_bg(c).and_then(cell_color))
     }
 
     fn resolve(&self, c: u32) -> Option<RgbColor> {

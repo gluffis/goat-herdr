@@ -2032,3 +2032,29 @@ fn scroll_up_without_scrollback_above_the_last_row_deletes_lines() {
     terminal.write(b"\x1b[?1049h\x1b[1;30Habcdef\x1b[;3r\x1b[S");
     assert!(!active_rows(&terminal)[0].2);
 }
+
+#[test]
+fn bce_fills_report_a_content_background_without_styling() {
+    let mut terminal = Terminal::new(10, 2, 0).unwrap();
+    terminal.write(b"\x1b[42mx\x1b[K");
+    let mut render_state = RenderState::new().unwrap();
+    render_state.update(&terminal).unwrap();
+    let mut row_iterator = RowIterator::new().unwrap();
+    let mut rows = render_state
+        .populate_row_iterator(&mut row_iterator)
+        .unwrap();
+    let mut row_cells = RowCells::new().unwrap();
+    assert!(rows.next());
+    let mut cells = rows.populate_cells(&mut row_cells).unwrap();
+    // The printed cell is styled.
+    assert!(cells.next());
+    let basic = cells.basic_data().unwrap();
+    assert!(basic.has_styling && basic.style.bg_color.is_some());
+    assert_eq!(cells.content_bg_color().unwrap(), None);
+    // The erased cells carry the background as content, like Ghostty.
+    assert!(cells.next());
+    let basic = cells.basic_data().unwrap();
+    assert!(!basic.has_styling && basic.style.bg_color.is_none());
+    assert!(cells.content_bg_color().unwrap().is_some());
+    assert!(!cells.is_default_blank().unwrap());
+}
