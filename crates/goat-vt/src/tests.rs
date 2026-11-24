@@ -2081,3 +2081,26 @@ fn ed_22_on_the_alt_screen_keeps_rows_until_a_resize_or_ed_3() {
     terminal.write(b"\x1b[?1049ha\x1b[22J\x1b[3J");
     assert_eq!(terminal.scrollback_rows().unwrap(), 0);
 }
+
+#[test]
+fn ed_22_without_scrollback_keeps_rows_until_a_resize_or_ed_3() {
+    // Growing the rows with the cursor on the last row pulls them back.
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"a\r\nb\x1b[22J\x1b[3;1H");
+    assert_eq!(terminal.scrollback_rows().unwrap(), 2);
+    terminal.resize(10, 5, 8, 16).unwrap();
+    let rows = active_rows(&terminal);
+    assert_eq!(rows[0].0.trim_end(), "a");
+    assert_eq!(rows[1].0.trim_end(), "b");
+    assert_eq!(terminal.scrollback_rows().unwrap(), 0);
+    // Otherwise the resize erases them.
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"a\r\nb\x1b[22J");
+    terminal.resize(10, 5, 8, 16).unwrap();
+    assert_eq!(terminal.scrollback_rows().unwrap(), 0);
+    assert!(active_rows(&terminal).iter().all(|r| r.0.trim().is_empty()));
+    // ED 3 erases them too.
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"a\r\nb\x1b[22J\x1b[3J");
+    assert_eq!(terminal.scrollback_rows().unwrap(), 0);
+}

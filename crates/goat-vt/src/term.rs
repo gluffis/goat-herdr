@@ -2390,17 +2390,17 @@ impl Term {
         self.push_line_with(bot, fill);
     }
 
-    /// ED 22 on the alt screen: the top row stays as alt history (Ghostty's
-    /// page keeps it although the screen has no scrollback). History is capped
-    /// near the capacity of Ghostty's first page, where it would start
-    /// pruning.
-    fn push_alt_history(&mut self) {
+    /// ED 22 on a screen without scrollback: the top row stays as history
+    /// (Ghostty's page keeps it although the screen has no scrollback).
+    /// History is capped near the capacity of Ghostty's first page, where it
+    /// would start pruning.
+    fn push_page_history(&mut self) {
         let cols = self.cols as usize;
         self.ver += 1;
         let v = self.ver;
         // std_capacity (215x215) grid bytes over the bytes of one row.
         let cap = (371_520 / (8 + 8 * cols)).max(self.rows as usize);
-        let s = &mut self.scr[1];
+        let s = &mut self.scr[self.alt as usize];
         s.lines.push_back(Row::new(cols, BLANK, v));
         while s.lines.len() > cap {
             s.lines.pop_front();
@@ -2885,11 +2885,12 @@ impl Term {
         }
         if let Some(l) = last {
             // Ghostty grows the page list here: the new rows are plain
-            // blanks, not BCE fills. On the alt screen (no scrollback) the
-            // rows still stay in its page as history until a resize or ED 3.
+            // blanks, not BCE fills. Without scrollback (the alt screen, or
+            // history disabled) the rows still stay in Ghostty's page as
+            // history until a resize or ED 3.
             for _ in 0..=l {
-                if self.alt {
-                    self.push_alt_history();
+                if self.alt || self.max_bytes == 0 {
+                    self.push_page_history();
                 } else {
                     self.push_line_with(self.rows - 1, BLANK);
                 }
@@ -4099,12 +4100,21 @@ impl Term {
         } else {
             s.lines.len()
         };
+        let hist = s.lines.len() - rows as usize;
         for i in start..end {
             self.ver += 1;
             let r = &mut self.scr[0].lines[i];
-            r.cells.clear();
-            r.cells.resize(cols as usize, BLANK);
-            r.gr = None;
+            if i < hist {
+                // History rows stay trimmed; keep the byte count in step.
+                self.hist_bytes = self.hist_bytes.saturating_sub(r.bytes());
+                r.cells.clear();
+                r.gr = None;
+                self.hist_bytes += r.bytes();
+            } else {
+                r.cells.clear();
+                r.cells.resize(cols as usize, BLANK);
+                r.gr = None;
+            }
             r.ver = self.ver;
         }
     }
@@ -4142,7 +4152,6 @@ impl Term {
             self.scr[0].lines = nl;
             // Ghostty keeps the live cursor's pending wrap across a resize.
             self.scr[0].place_cursors(cursors, cols);
-            self.clear_prompt_for_redraw(cols, rows);
         }
         {
             let cur = self.scr[1].cur;
@@ -4197,6 +4206,9 @@ impl Term {
             }
         }
         self.compacted = self.scr[0].lines.len() - r;
+        // Ghostty prunes and (without scrollback) erases history during the
+        // resize, before clearing the prompt for redraw.
+        self.clear_prompt_for_redraw(cols, rows);
         self.viewport = None;
         self.full_ver += 1;
         if self.mode(MD_INBAND_SIZE) {
