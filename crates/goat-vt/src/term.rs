@@ -58,6 +58,20 @@ impl Cell {
 pub(crate) const RF_WRAP: u8 = 1;
 pub(crate) const RF_CONT: u8 = 2;
 pub(crate) const RF_PROMPT: u8 = 4;
+/// Ghostty's prompt_continuation row mark.
+pub(crate) const RF_PROMPT_CONT: u8 = 8;
+/// Any semantic prompt mark (Ghostty's semantic_prompt != .none).
+const RF_PROMPT_ANY: u8 = RF_PROMPT | RF_PROMPT_CONT;
+
+/// The cursor's semantic content (OSC 133), as Ghostty tracks it.
+const SEM_OUTPUT: u8 = 0;
+const SEM_PROMPT: u8 = 1;
+const SEM_INPUT: u8 = 2;
+
+/// Whether the shell redraws its prompt after a resize (OSC 133 `redraw`).
+const REDRAW_NONE: u8 = 0;
+const REDRAW_ALL: u8 = 1;
+const REDRAW_LAST: u8 = 2;
 
 type Graphemes = Vec<(u16, Box<[u32]>)>;
 
@@ -1097,6 +1111,10 @@ pub(crate) struct Screen {
     /// Ghostty's page capacity in columns: growing past it without reflow
     /// rebuilds rows, which drops wrap flags and old-edge spacer heads.
     cap_cols: u16,
+    /// Semantic content of the cursor (SEM_*) and whether input ends at the
+    /// end of the line (OSC 133;I). Not part of DECSC.
+    sem: u8,
+    sem_eol: bool,
 }
 
 impl Screen {
@@ -1113,6 +1131,8 @@ impl Screen {
             kitty: [0; 8],
             kidx: 0,
             cap_cols: cols,
+            sem: SEM_OUTPUT,
+            sem_eol: false,
         }
     }
     /// Apply resize results. The live cursor keeps its pending wrap; the saved
@@ -1203,6 +1223,10 @@ pub(crate) struct Term {
     /// The cursor shape of the inactive screen: Ghostty keeps it on each
     /// screen's cursor.
     other_cursor_style: u8,
+    /// How the shell redraws its prompt on resize (REDRAW_*). Ghostty's C
+    /// API starts with "no redraw" for embedders, while a full reset restores
+    /// the terminal default ("redraw all").
+    prompt_redraw: u8,
     pub cell_w: u32,
     pub cell_h: u32,
     pub width_px: u32,
@@ -1279,6 +1303,7 @@ impl Term {
             mok2: false,
             cursor_style: 0,
             other_cursor_style: 0,
+            prompt_redraw: REDRAW_NONE,
             cell_w: 0,
             cell_h: 0,
             width_px: 0,
@@ -2225,7 +2250,12 @@ impl Term {
         if mark {
             self.arow(y).flags |= RF_WRAP;
         }
+        // A soft wrap keeps the semantic content, even input that ends at
+        // the end of the line (Ghostty restores it after the index).
+        let scr = self.alt as usize;
+        let sem = (self.scr[scr].sem, self.scr[scr].sem_eol);
         self.index();
+        (self.scr[scr].sem, self.scr[scr].sem_eol) = sem;
         let l = self.left;
         let y2 = cur!(self).y;
         if mark {
@@ -2248,6 +2278,19 @@ impl Term {
             }
         } else if y < self.rows - 1 {
             cur!(self).y += 1;
+        }
+        // Ghostty: input that ends at the end of the line becomes output;
+        // otherwise a new line at a prompt or input is a continuation.
+        let scr = &mut self.scr[self.alt as usize];
+        if scr.sem != SEM_OUTPUT {
+            if scr.sem_eol {
+                scr.sem = SEM_OUTPUT;
+                scr.sem_eol = false;
+            } else {
+                let y = cur!(self).y;
+                let r = self.arow(y);
+                r.flags = (r.flags & !RF_PROMPT_ANY) | RF_PROMPT_CONT;
+            }
         }
     }
 
@@ -2694,7 +2737,7 @@ impl Term {
                 }
             }
             2 => {
-                if !self.alt && self.arow_ro(self.rows - 1).flags & RF_PROMPT != 0 {
+                if !self.alt && self.arow_ro(self.rows - 1).flags & RF_PROMPT_ANY != 0 {
                     self.scroll_clear();
                 }
                 for y in 0..self.rows {
@@ -2725,10 +2768,26 @@ impl Term {
         }
     }
 
+    /// Ghostty's Cell.isEmpty: no text, narrow, and not a background-only
+    /// (BCE) fill.
+    fn cell_is_empty(&self, c: &Cell) -> bool {
+        c.cp() == 0
+            && c.wide() == W_NARROW
+            && (c.s == 0
+                || self.styles.items.get(c.s as usize).is_none_or(|st| {
+                    st.bg == C_NONE
+                        || *st
+                            != Style {
+                                bg: st.bg,
+                                ..Default::default()
+                            }
+                }))
+    }
+
     fn scroll_clear(&mut self) {
         let mut last = None;
         for y in (0..self.rows).rev() {
-            if self.arow_ro(y).has_text() {
+            if !self.arow_ro(y).cells.iter().all(|c| self.cell_is_empty(c)) {
                 last = Some(y);
                 break;
             }
@@ -2898,7 +2957,15 @@ impl Term {
         // The screen being left keeps its cursor shape; the new one copies it.
         self.other_cursor_style = self.cursor_style;
         let c = cur!(self);
+        let sem = (
+            self.scr[self.alt as usize].sem,
+            self.scr[self.alt as usize].sem_eol,
+        );
         self.alt = to_alt;
+        (
+            self.scr[to_alt as usize].sem,
+            self.scr[to_alt as usize].sem_eol,
+        ) = sem;
         let d = &mut cur!(self);
         d.x = c.x;
         d.y = c.y;
@@ -3009,8 +3076,10 @@ impl Term {
                         // screen gets its own cursor shape back.
                         if self.alt {
                             let own = self.other_cursor_style;
+                            let sem = (self.scr[0].sem, self.scr[0].sem_eol);
                             self.switch_screen(false);
                             self.cursor_style = own;
+                            (self.scr[0].sem, self.scr[0].sem_eol) = sem;
                         }
                         self.restore_cursor();
                     }
@@ -3161,6 +3230,7 @@ impl Term {
             self.activity,
         );
         *self = Term::new(cols, rows, max);
+        self.prompt_redraw = REDRAW_ALL;
         self.out = keep.0;
         self.bell = keep.1;
         self.pwd = keep.2;
@@ -3763,26 +3833,89 @@ impl Term {
                     }
                 }
             }
-            133 => {
-                let k = rest.first().copied().unwrap_or(0);
-                // A, N and L start on a fresh line (FinalTerm), as in Ghostty;
-                // a pending wrap counts as not being at column 0.
-                if matches!(k, b'A' | b'N' | b'L') && (cur!(self).x > 0 || cur!(self).pending) {
-                    self.cr();
-                    self.index();
-                }
-                let y = cur!(self).y;
-                match k {
-                    b'A' | b'B' | b'P' => self.arow(y).flags |= RF_PROMPT,
-                    b'C' => self.arow(y).flags &= !RF_PROMPT,
-                    _ => {}
-                }
-            }
+            133 => self.semantic_prompt(rest),
             _ => {}
         }
         let mut buf = buf;
         buf.clear();
         self.buf = buf;
+    }
+
+    /// OSC 133 semantic prompts, following Ghostty's parser and
+    /// Terminal.semanticPrompt.
+    fn semantic_prompt(&mut self, data: &[u8]) {
+        let Some((&k, tail)) = data.split_first() else {
+            return;
+        };
+        let opts: &[u8] = match tail.split_first() {
+            None => &[],
+            Some((b';', o)) if k != b'L' => o,
+            _ => return,
+        };
+        let opt = |key: &[u8]| {
+            opts.split(|&b| b == b';').find_map(|seg| {
+                let eq = seg.iter().position(|&b| b == b'=')?;
+                (&seg[..eq] == key).then(|| &seg[eq + 1..])
+            })
+        };
+        let kind = match opt(b"k") {
+            Some(b"c" | b"s") => RF_PROMPT_CONT,
+            _ => RF_PROMPT,
+        };
+        let scr = self.alt as usize;
+        match k {
+            b'L' => self.fresh_line(),
+            b'A' | b'N' => {
+                self.fresh_line();
+                self.set_prompt(kind);
+                match opt(b"redraw") {
+                    Some(b"0") => self.prompt_redraw = REDRAW_NONE,
+                    Some(b"1") => self.prompt_redraw = REDRAW_ALL,
+                    Some(b"last") => self.prompt_redraw = REDRAW_LAST,
+                    _ => {}
+                }
+            }
+            b'P' => self.set_prompt(kind),
+            b'B' | b'I' => {
+                self.scr[scr].sem = SEM_INPUT;
+                self.scr[scr].sem_eol = k == b'I';
+            }
+            b'C' => {
+                self.scr[scr].sem = SEM_OUTPUT;
+                self.scr[scr].sem_eol = false;
+                // Output starting at column 0 of a prompt row overwrites
+                // the prompt (Ghostty's fish heuristic).
+                let (x, y) = (cur!(self).x, cur!(self).y);
+                if x == 0 && self.arow_ro(y).flags & RF_PROMPT_ANY != 0 {
+                    self.arow(y).flags &= !RF_PROMPT_ANY;
+                }
+            }
+            b'D' => {
+                self.scr[scr].sem = SEM_OUTPUT;
+                self.scr[scr].sem_eol = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn set_prompt(&mut self, kind: u8) {
+        let scr = self.alt as usize;
+        self.scr[scr].sem = SEM_PROMPT;
+        self.scr[scr].sem_eol = false;
+        let y = cur!(self).y;
+        let r = self.arow(y);
+        r.flags = (r.flags & !RF_PROMPT_ANY) | kind;
+    }
+
+    /// OSC 133;L: move to a new line unless at the left margin (or column 0
+    /// when left of it).
+    fn fresh_line(&mut self) {
+        let x = cur!(self).x;
+        let l = if x < self.left { 0 } else { self.left };
+        if x != l {
+            self.cr();
+            self.index();
+        }
     }
 
     fn dcs_dispatch(&mut self) {
@@ -3837,6 +3970,36 @@ impl Term {
 
     // ------------------------------------------------ resize
 
+    /// After a primary resize at a prompt or input, clear the prompt so the
+    /// shell can redraw it (Ghostty's clearPromptForRedraw): the cursor row
+    /// for `redraw=last`, otherwise every row from the prompt's first row.
+    fn clear_prompt_for_redraw(&mut self, cols: u16, rows: u16) {
+        let s = &self.scr[0];
+        if self.prompt_redraw == REDRAW_NONE || s.sem == SEM_OUTPUT {
+            return;
+        }
+        let cy = s.lines.len() - rows as usize + s.cur.y as usize;
+        let start = if self.prompt_redraw == REDRAW_LAST {
+            Some(cy)
+        } else {
+            prompt_start(&s.lines, cy)
+        };
+        let Some(start) = start else { return };
+        let end = if self.prompt_redraw == REDRAW_LAST {
+            cy + 1
+        } else {
+            s.lines.len()
+        };
+        for i in start..end {
+            self.ver += 1;
+            let r = &mut self.scr[0].lines[i];
+            r.cells.clear();
+            r.cells.resize(cols as usize, BLANK);
+            r.gr = None;
+            r.ver = self.ver;
+        }
+    }
+
     pub fn resize(&mut self, cols: u16, rows: u16) {
         let cols = cols.max(1);
         let rows = rows.max(1);
@@ -3868,6 +4031,7 @@ impl Term {
             self.scr[0].lines = nl;
             // Ghostty keeps the live cursor's pending wrap across a resize.
             self.scr[0].place_cursors(cursors, cols);
+            self.clear_prompt_for_redraw(cols, rows);
         }
         {
             let cur = self.scr[1].cur;
@@ -4251,6 +4415,36 @@ fn reflow_step(
     *out = nl;
 }
 
+/// The first row of the prompt at or above `from` (Ghostty's promptIterator
+/// going left/up): a prompt row, or the top of a run of continuation rows.
+fn prompt_start(lines: &VecDeque<Row>, from: usize) -> Option<usize> {
+    let mut i = from;
+    loop {
+        let f = lines[i].flags;
+        if f & RF_PROMPT != 0 {
+            return Some(i);
+        }
+        if f & RF_PROMPT_CONT != 0 {
+            let mut top = i;
+            while top > 0 {
+                let p = lines[top - 1].flags;
+                if p & RF_PROMPT != 0 {
+                    return Some(top - 1);
+                }
+                if p & RF_PROMPT_CONT == 0 {
+                    break;
+                }
+                top -= 1;
+            }
+            return Some(top);
+        }
+        if i == 0 {
+            return None;
+        }
+        i -= 1;
+    }
+}
+
 fn reflow_lines(
     lines: &mut VecDeque<Row>,
     old_cols: usize,
@@ -4274,12 +4468,13 @@ fn reflow_lines(
         logical.clear();
         lgr.clear();
         let mut offs: [Option<usize>; 2] = [None; 2];
+        let mut srcs: Vec<(usize, u8)> = Vec::new();
         let mut first = true;
         loop {
             let Some(r) = it.next() else { break };
             let wrapped = r.wrap();
             if first {
-                lflags = r.flags & RF_PROMPT;
+                lflags = r.flags & RF_PROMPT_ANY;
                 first = false;
             }
             let start = logical.len();
@@ -4336,8 +4531,15 @@ fn reflow_lines(
             }
             // Ghostty skips a blank continuation row without ending the
             // logical line, so the next row joins the line it continued.
-            let joins_next =
-                !wrapped && r.flags & RF_CONT != 0 && r.flags & RF_PROMPT == 0 && cells.is_empty();
+            let joins_next = !wrapped
+                && r.flags & RF_CONT != 0
+                && r.flags & RF_PROMPT_ANY == 0
+                && cells.is_empty();
+            // Ghostty copies a source row's prompt mark onto the rows it
+            // writes; blank rows write nothing.
+            if !cells.is_empty() || r.flags & RF_PROMPT_ANY != 0 {
+                srcs.push((start, r.flags & RF_PROMPT_ANY));
+            }
             logical.extend_from_slice(&cells);
             abs += 1;
             if (!wrapped && !joins_next) || abs >= n {
@@ -4345,7 +4547,7 @@ fn reflow_lines(
             }
         }
         // Blank lines are deferred so trailing blanks are never written.
-        if logical.is_empty() && offs.iter().all(Option::is_none) && lflags & RF_PROMPT == 0 {
+        if logical.is_empty() && offs.iter().all(Option::is_none) && lflags & RF_PROMPT_ANY == 0 {
             pending_blank += 1;
             continue;
         }
@@ -4363,6 +4565,8 @@ fn reflow_lines(
         };
         let mut k = 0;
         let mut first_row = true;
+        let mut src_i = 0;
+        let mut src_flag = lflags;
         let push_row =
             |row: &mut Row, out: &mut VecDeque<Row>, ver: &mut u64, wrap: bool, cont: bool| {
                 *ver += 1;
@@ -4392,6 +4596,11 @@ fn reflow_lines(
                 continue;
             }
             let need = if w == W_WIDE { 2 } else { 1 };
+            while src_i < srcs.len() && srcs[src_i].0 <= k {
+                src_flag = srcs[src_i].1;
+                row.flags = (row.flags & !RF_PROMPT_ANY) | src_flag;
+                src_i += 1;
+            }
             if row.cells.len() + need > cols {
                 // A wide char that doesn't fit leaves a spacer head in the
                 // last column, unless the row is already full.
@@ -4406,6 +4615,7 @@ fn reflow_lines(
                     row.cells.push(Cell::mk(0, W_HEAD, 0, 0));
                 }
                 push_row(&mut row, &mut out, ver, true, !first_row);
+                row.flags = src_flag;
                 first_row = false;
             }
             for i in 0..2 {

@@ -1853,3 +1853,67 @@ fn each_screen_keeps_its_cursor_shape_across_1049() {
         CursorVisualStyle::Block
     );
 }
+
+fn scrollback_after(cols: u16, rows: u16, input: &[u8]) -> usize {
+    let mut terminal = Terminal::new(cols, rows, 1000).unwrap();
+    terminal.write(input);
+    terminal.scrollback_rows().unwrap()
+}
+
+#[test]
+fn rows_after_a_prompt_are_continuations_for_the_ed_2_heuristic() {
+    // The new line at a prompt is a continuation, so ED 2 scrolls.
+    assert_eq!(
+        scrollback_after(10, 2, b"\x1b]133;A\x07$\r\nmore\x1b[H\x1b[2J"),
+        2
+    );
+    // B starts input without marking the row.
+    assert_eq!(
+        scrollback_after(10, 3, b"\x1b[3;1H\x1b]133;B\x07x\x1b[2J"),
+        0
+    );
+    // Input that ends at the end of the line turns into output.
+    assert_eq!(
+        scrollback_after(10, 3, b"\x1b]133;A\x07$\x1b]133;I\x07ls\r\n\r\n\r\n\x1b[2J"),
+        1
+    );
+    // Rows filled with a background color count as content.
+    assert_eq!(
+        scrollback_after(10, 3, b"\x1b]133;A\x07\x1b[42m\x1b[3H\n\x1b[2J"),
+        4
+    );
+}
+
+#[test]
+fn malformed_osc_133_is_ignored() {
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"ab\x1b]133;AX\x07c");
+    assert_eq!(active_rows(&terminal)[0].0.trim_end(), "abc");
+}
+
+#[test]
+fn resize_clears_the_prompt_only_when_the_shell_redraws_it() {
+    let rows = |input: &[u8]| {
+        let mut terminal = Terminal::new(20, 3, 1000).unwrap();
+        terminal.write(input);
+        terminal.resize(30, 3, 8, 16).unwrap();
+        active_rows(&terminal)
+            .into_iter()
+            .map(|r| r.0.trim_end().to_string())
+            .collect::<Vec<_>>()
+    };
+    // Embedders start without redraw, like Ghostty's C API.
+    assert_eq!(rows(b"\x1b]133;A\x07abc\r\n>d")[..2], ["abc", ">d"]);
+    assert_eq!(rows(b"\x1b]133;A;redraw=1\x07abc\r\n>d")[..2], ["", ""]);
+    assert_eq!(
+        rows(b"\x1b]133;A;redraw=last\x07abc\r\n>d")[..2],
+        ["abc", ""]
+    );
+    // A full reset restores Ghostty's default of redrawing.
+    assert_eq!(rows(b"\x1bc\x1b]133;A\x07abc\r\n>d")[..2], ["", ""]);
+    // Output is left alone.
+    assert_eq!(
+        rows(b"\x1b]133;A;redraw=1\x07$\x1b]133;C\x07\r\nout")[..2],
+        ["$", "out"]
+    );
+}
