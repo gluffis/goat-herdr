@@ -4145,6 +4145,7 @@ impl Term {
                 saved,
                 reflow && cols != old_cols,
                 true,
+                self.max_bytes == 0,
                 &mut self.scr[0].cap_cols,
                 &bce,
                 &mut self.ver,
@@ -4167,6 +4168,7 @@ impl Term {
                 saved,
                 false,
                 false,
+                true,
                 &mut self.scr[1].cap_cols,
                 &bce,
                 &mut self.ver,
@@ -4354,6 +4356,8 @@ fn resize_screen(
     saved: Option<(u16, u16)>,
     reflow: bool,
     primary: bool,
+    // The screen has no scrollback, so Ghostty erases its history.
+    erase_history: bool,
     cap_cols: &mut u16,
     bce: &[bool],
     ver: &mut u64,
@@ -4451,9 +4455,16 @@ fn resize_screen(
         row.fit(c);
     }
     // A position that went into history leaves the active area; Ghostty
-    // moves the cursor to the top-left then.
+    // moves the cursor to the top-left then. Erasing history instead moves
+    // its pins to the first remaining row, so they stay in the active area.
     let top = popped + skip;
-    let place = |p: RPos| (p.y >= top).then(|| (p.x.min(c - 1) as u16, (p.y - top) as u16));
+    let place = |p: RPos| {
+        if p.y >= top {
+            Some((p.x.min(c - 1) as u16, (p.y - top) as u16))
+        } else {
+            erase_history.then_some((0, 0))
+        }
+    };
     let cur = pins[0].and_then(place).unwrap_or((0, 0));
     let saved = saved.map(|_| pins[1].and_then(place));
     (out, (cur, saved))
@@ -4679,7 +4690,9 @@ fn reflow_lines(
             }
             // Ghostty skips a blank continuation row without ending the
             // logical line, so the next row joins the line it continued.
+            // The viewport pin keeps the screen's first row from being blank.
             let joins_next = !wrapped
+                && abs != 0
                 && r.flags & RF_CONT != 0
                 && r.flags & RF_PROMPT_ANY == 0
                 && cells.is_empty();

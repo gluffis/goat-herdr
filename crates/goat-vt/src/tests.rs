@@ -2104,3 +2104,31 @@ fn ed_22_without_scrollback_keeps_rows_until_a_resize_or_ed_3() {
     terminal.write(b"a\r\nb\x1b[22J\x1b[3J");
     assert_eq!(terminal.scrollback_rows().unwrap(), 0);
 }
+
+#[test]
+fn reflow_keeps_a_blank_continuation_row_at_the_top_of_the_screen() {
+    // Without scrollback, SU drops the wrapped row and leaves a blank
+    // continuation row on top. Ghostty's viewport pin keeps that row.
+    let mut terminal = Terminal::new(80, 24, 0).unwrap();
+    terminal.resize(40, 4, 8, 16).unwrap();
+    terminal.write(b"\t");
+    terminal.resize(8, 3, 8, 16).unwrap();
+    terminal.write(b"\x1b[Sab");
+    terminal.resize(40, 4, 8, 16).unwrap();
+    let rows = active_rows(&terminal);
+    assert!(rows[0].0.trim().is_empty());
+    assert_eq!(rows[1].0.trim_end(), "ab");
+    assert_eq!(terminal.cursor_y().unwrap(), 1);
+}
+
+#[test]
+fn saved_cursor_in_erased_history_keeps_its_pending_wrap_step() {
+    // Erasing history moves the saved cursor to the top-left of the screen;
+    // a pending wrap then steps it one column right, like Ghostty.
+    let mut terminal = Terminal::new(10, 12, 0).unwrap();
+    terminal.write(b"\x1b#8\x1b[Habcdefghij\x1b[s");
+    terminal.resize(80, 4, 8, 16).unwrap();
+    terminal.write(b"\x1b[u");
+    let cursor = render_cursor(&terminal).viewport.unwrap();
+    assert_eq!((cursor.x, cursor.y), (1, 0));
+}
