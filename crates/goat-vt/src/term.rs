@@ -1849,13 +1849,10 @@ impl Term {
 
     fn tab(&mut self, n: u16) {
         for _ in 0..n {
-            let c = cur!(self);
-            let lim = if c.x <= self.right {
-                self.right
-            } else {
-                self.cols - 1
-            };
-            let mut x = c.x;
+            // Ghostty's horizontalTab stops at the right margin and does not
+            // move a cursor that is already past it.
+            let lim = self.right;
+            let mut x = cur!(self).x;
             while x < lim {
                 x += 1;
                 if self.tabs[x as usize] {
@@ -1869,7 +1866,9 @@ impl Term {
     fn back_tab(&mut self, n: u16) {
         for _ in 0..n {
             let mut x = cur!(self).x;
-            let lim = if x >= self.left { self.left } else { 0 };
+            // Ghostty's horizontalTabBack only stops at the left margin in
+            // origin mode.
+            let lim = if self.mode(MD_ORIGIN) { self.left } else { 0 };
             while x > lim {
                 x -= 1;
                 if self.tabs[x as usize] {
@@ -4590,6 +4589,40 @@ fn cell_empty(c: &Cell, bce: &[bool]) -> bool {
         && (c.c & PEN_BLANK != 0 || !bce.get(c.s as usize).copied().unwrap_or(false))
 }
 
+/// Where Ghostty's reflow cursor sits after writing `logical[..upto]` into
+/// rows of `cols`: wide chars that don't fit wrap, a dropped spacer head
+/// reached with a full row wraps, and a full row leaves x on the last column
+/// (pending wrap).
+fn reflow_col(logical: &[Cell], heads: &[usize], cols: usize, upto: usize) -> usize {
+    let mut len = 0usize;
+    let mut hi = 0;
+    let mut heads_at = |k: usize, len: &mut usize| {
+        while hi < heads.len() && heads[hi] <= k {
+            if heads[hi] == k && *len >= cols {
+                *len = 0;
+            }
+            hi += 1;
+        }
+    };
+    for (k, c) in logical.iter().enumerate().take(upto) {
+        heads_at(k, &mut len);
+        if c.wide() == W_TAIL {
+            continue;
+        }
+        let need = if c.wide() == W_WIDE && cols >= 2 {
+            2
+        } else {
+            1
+        };
+        if len + need > cols {
+            len = 0;
+        }
+        len += need;
+    }
+    heads_at(upto, &mut len);
+    len.min(cols - 1)
+}
+
 fn reflow_lines(
     lines: &mut VecDeque<Row>,
     old_cols: usize,
@@ -4660,13 +4693,22 @@ fn reflow_lines(
                 while e > 0 && cell_empty(&cells[e - 1], bce) {
                     e -= 1;
                 }
+                // A blank row with a prompt mark is meaningful: Ghostty
+                // writes its first cell.
+                if e == 0 && r.flags & RF_PROMPT_ANY != 0 {
+                    e = 1;
+                }
                 let trimmed = e;
                 for (i, px) in pin_x.iter_mut().enumerate() {
                     let Some(x) = px.as_mut() else { continue };
                     // Other pins past the content are pulled into the
                     // destination row; the cursor keeps its column.
                     if i != 0 && *x >= trimmed {
-                        let at = if start == 0 { last_x } else { start % cols };
+                        let at = if start == 0 {
+                            last_x
+                        } else {
+                            reflow_col(&logical, &heads, cols, start)
+                        };
                         *x = (*x).min(cols - 1 - at);
                     }
                     e = e.max(*x + 1);

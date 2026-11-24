@@ -2132,3 +2132,37 @@ fn saved_cursor_in_erased_history_keeps_its_pending_wrap_step() {
     let cursor = render_cursor(&terminal).viewport.unwrap();
     assert_eq!((cursor.x, cursor.y), (1, 0));
 }
+
+#[test]
+fn tabs_follow_ghostty_margin_limits() {
+    // Back-tab stops at the left margin only in origin mode.
+    assert_eq!(cursor_x_after("\x1b[?69h\x1b[8s\x1b[1;9H\x1b[Z"), 0);
+    assert_eq!(cursor_x_after("\x1b[?69h\x1b[8s\x1b[?6h\x1b[1;2H\x1b[Z"), 7);
+    // Tab does not move a cursor that is past the right margin.
+    assert_eq!(cursor_x_after("\x1b[?69h\x1b[1;5s\x1b[1;8H\t"), 7);
+    assert_eq!(cursor_x_after("\x1b[?69h\x1b[1;5s\x1b[1;8H\x1b[I"), 7);
+}
+
+#[test]
+fn reflow_writes_a_cell_for_a_blank_prompt_row() {
+    // The blank continuation row holding the cursor after the first reflow
+    // keeps its prompt mark, so the next reflow writes it and the wrapped
+    // input spills onto a new row.
+    let mut terminal = Terminal::new(33, 5, 0).unwrap();
+    terminal.write(b"\x1b]133;B\x1b\\abcdefghijklmnopqrstuvwxyzabcdefghijklmn");
+    terminal.resize(20, 20, 8, 16).unwrap();
+    terminal.write(b"\x0b");
+    terminal.resize(8, 20, 8, 16).unwrap();
+    assert_eq!(terminal.cursor_y().unwrap(), 6);
+}
+
+#[test]
+fn reflow_clamps_a_pin_past_the_content_from_the_real_column() {
+    // The saved cursor sits past the content on the row after a wide char
+    // wrapped; its clamp uses where that row starts after the wrap.
+    let mut terminal = Terminal::new(10, 3, 4 << 20).unwrap();
+    terminal.write("x\x1b[3d\x1b[M?hello\x1b7a漢字".as_bytes());
+    terminal.resize(8, 3, 8, 16).unwrap();
+    assert_eq!(terminal.scrollback_rows().unwrap(), 1);
+    assert_eq!(terminal.cursor_y().unwrap(), 2);
+}
