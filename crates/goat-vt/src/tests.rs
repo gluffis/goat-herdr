@@ -1950,3 +1950,85 @@ fn prompt_redraw_starts_at_the_cursor_row_without_a_prompt_above() {
     terminal.resize(12, 3, 8, 16).unwrap();
     assert!(active_rows(&terminal)[0].0.starts_with("0123456789"));
 }
+
+#[test]
+fn reflow_trims_styled_empty_cells_but_keeps_spacer_tails_and_heads() {
+    // A faint spacer head narrowed by SD is empty, so the row stays short.
+    let mut terminal = Terminal::new(20, 24, 1000).unwrap();
+    terminal.write("\x1b[2m\x1b[26C🇷\x1b[T".as_bytes());
+    terminal.resize(8, 4, 8, 16).unwrap();
+    assert_eq!(terminal.scrollback_rows().unwrap(), 0);
+    assert_eq!(cursor_of(&terminal), (2, 1));
+    // So is a narrowed head with a background-only pen (not a BCE fill).
+    let mut terminal = Terminal::new(10, 24, 1000).unwrap();
+    terminal.write("\x1b0123456789\x1b[e\x1b[48;5;2m漢字\x1b[f\x1b[2L".as_bytes());
+    terminal.resize(8, 8, 8, 16).unwrap();
+    assert_eq!(terminal.scrollback_rows().unwrap(), 0);
+    // A dropped spacer head reached with a full row still wraps.
+    let mut terminal = Terminal::new(33, 3, 1000).unwrap();
+    terminal.write("\x1b[;31H漢字\x1b[M\x1b\x0b".as_bytes());
+    terminal.resize(8, 20, 8, 16).unwrap();
+    assert_eq!(cursor_of(&terminal), (0, 5));
+    // The spacer tail keeps its own pen.
+    let mut terminal = Terminal::new(80, 3, 1000).unwrap();
+    terminal.write("9\x1b[42m\u{fe0f}".as_bytes());
+    terminal.resize(12, 8, 8, 16).unwrap();
+    assert_eq!(first_row_backgrounds(&terminal)[..3], [false, true, false]);
+}
+
+#[test]
+fn reflow_clamps_saved_cursors_against_the_previous_rows_end() {
+    // Ghostty clamps before starting the new row, using the column where
+    // the previous row ended.
+    let mut terminal = Terminal::new(80, 5, 1000).unwrap();
+    terminal.write(b"xyz\r\nabcdefghijk\x1b7");
+    terminal.resize(12, 5, 8, 16).unwrap();
+    terminal.write(b"\x1b8");
+    assert_eq!(cursor_of(&terminal), (8, 1));
+    // The first row always counts as written (the viewport pin).
+    let mut terminal = Terminal::new(80, 5, 1000).unwrap();
+    terminal.write(b"\x1b[4;1Habcdefghijk\x1b7");
+    terminal.resize(12, 5, 8, 16).unwrap();
+    terminal.write(b"\x1b8");
+    assert_eq!(cursor_of(&terminal), (10, 3));
+}
+
+#[test]
+fn ed_22_scrolls_in_plain_rows() {
+    // One row, so the row scrolled in is the one checked.
+    let mut terminal = Terminal::new(10, 1, 1000).unwrap();
+    terminal.write(b"\x1b[42mx\x1b[22J");
+    assert!(first_row_backgrounds(&terminal).iter().all(|bg| !bg));
+}
+
+#[test]
+fn margin_line_moves_keep_graphemes_and_wrap_flags() {
+    let mut terminal = Terminal::new(20, 3, 0).unwrap();
+    terminal.write("\x1b[?69h\x1b[8s\x1b[1;9H⚠\u{fe0f}\x1b[T".as_bytes());
+    assert_eq!(row_cells(&terminal, 1)[8].1, "⚠\u{fe0f}");
+    let mut terminal = Terminal::new(20, 5, 0).unwrap();
+    terminal.write(b"\x1b[?69h\x1b[8s\x1b[1;1H01234567890123456789abc\x1b[2;1H\x1b[L");
+    let rows = active_rows(&terminal);
+    assert!(rows[0].1 && rows[1].2);
+}
+
+#[test]
+fn absolute_column_and_row_moves_add_the_origin_offset_again() {
+    // Ghostty passes the absolute row (or column) of the cursor to
+    // setCursorPos, which applies the origin-mode margins once more.
+    assert_eq!(
+        cursor_after(20, 12, b"\x1b[3r\x1b[?6h\x1b[2;1H\x1b[5G"),
+        (4, 5)
+    );
+    assert_eq!(
+        cursor_after(20, 12, b"\x1b[?69h\x1b[3;10s\x1b[?6h\x1b[1;2H\x1b[5d"),
+        (5, 4)
+    );
+}
+
+#[test]
+fn scroll_up_without_scrollback_above_the_last_row_deletes_lines() {
+    let mut terminal = Terminal::new(33, 5, 0).unwrap();
+    terminal.write(b"\x1b[?1049h\x1b[1;30Habcdef\x1b[;3r\x1b[S");
+    assert!(!active_rows(&terminal)[0].2);
+}

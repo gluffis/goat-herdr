@@ -19,6 +19,10 @@ pub(crate) const W_TAIL: u8 = 2;
 pub(crate) const W_HEAD: u8 = 3;
 const CPM: u32 = 0x1F_FFFF;
 const GR_BIT: u32 = 1 << 23;
+/// A styled cell without text that Ghostty stores as codepoint content (a
+/// narrowed spacer or split wide char), so it is empty even when its style
+/// only sets a background; BCE fills are not.
+const PEN_BLANK: u32 = 1 << 24;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) struct Cell {
@@ -52,6 +56,14 @@ impl Cell {
     #[inline(always)]
     fn set_wide(&mut self, w: u8) {
         self.c = (self.c & !(3 << 21)) | ((w as u32) << 21);
+    }
+    /// Turn a spacer or cleared wide char into a narrow empty cell that keeps
+    /// its style.
+    fn set_narrow_blank(&mut self) {
+        self.set_wide(W_NARROW);
+        if self.cp() == 0 && self.s != 0 {
+            self.c |= PEN_BLANK;
+        }
     }
 }
 
@@ -2117,7 +2129,7 @@ impl Term {
                     let r = self.arow(y);
                     r.cells[px as usize].set_wide(W_NARROW);
                     if px < cols - 1 {
-                        r.cells[px as usize + 1].set_wide(W_NARROW);
+                        r.cells[px as usize + 1].set_narrow_blank();
                     }
                     let cu = &mut cur!(self);
                     cu.pending = false;
@@ -2189,19 +2201,38 @@ impl Term {
     /// When the wide char at column 0 of row y goes away, the spacer head
     /// left at the end of the row above (where it didn't fit) becomes a plain
     /// blank, as in Ghostty.
+    /// The row above active row y, which for row 0 is the last history row
+    /// (Ghostty moves up by page pin).
+    fn row_above(&mut self, y: u16) -> Option<&mut Row> {
+        self.ver += 1;
+        let v = self.ver;
+        let rows = self.rows as usize;
+        let s = &mut self.scr[self.alt as usize];
+        let i = (s.lines.len() - rows + y as usize).checked_sub(1)?;
+        let r = &mut s.lines[i];
+        r.ver = v;
+        Some(r)
+    }
+
+    fn row_above_ends_in_head(&self, y: u16) -> bool {
+        let rows = self.rows as usize;
+        let s = &self.scr[self.alt as usize];
+        (s.lines.len() - rows + y as usize)
+            .checked_sub(1)
+            .and_then(|i| s.lines[i].cells.get(self.cols as usize - 1))
+            .is_some_and(|c| c.wide() == W_HEAD)
+    }
+
+    /// The print path's version: Ghostty checks cursor.y > 0 here, so unlike
+    /// splitCellBoundary it never reaches into history.
     fn clear_spacer_head_above(&mut self, y: u16) {
-        if y == 0 {
+        if y == 0 || !self.row_above_ends_in_head(y) {
             return;
         }
         let last = self.cols as usize - 1;
-        if self
-            .arow_ro(y - 1)
-            .cells
-            .get(last)
-            .is_some_and(|c| c.wide() == W_HEAD)
-        {
+        if let Some(r) = self.row_above(y) {
             // Ghostty only turns the head narrow; its style stays.
-            self.arow(y - 1).cells[last].set_wide(W_NARROW);
+            r.cells[last].set_narrow_blank();
         }
     }
 
@@ -2222,16 +2253,14 @@ impl Term {
             }
             return;
         }
-        if x <= 1 && y > 0 {
+        if x <= 1 {
             let row = self.arow_ro(y);
-            if row.cont()
-                && wide_at(row, 0) == W_WIDE
-                && wide_at(self.arow_ro(y - 1), cols - 1) == W_HEAD
-            {
+            if row.cont() && wide_at(row, 0) == W_WIDE && self.row_above_ends_in_head(y) {
                 let fill = self.blank_cell();
-                let r = self.arow(y - 1);
-                r.cells[cols - 1] = fill;
-                r.clear_gr(cols - 1);
+                if let Some(r) = self.row_above(y) {
+                    r.cells[cols - 1] = fill;
+                    r.clear_gr(cols - 1);
+                }
             }
         }
         if x > 0 && wide_at(self.arow_ro(y), x - 1) == W_WIDE {
@@ -2341,9 +2370,14 @@ impl Term {
     /// Move the top active row into history (primary screen) and insert a blank
     /// row below active row `bot`. Row flags travel with their rows.
     fn push_line(&mut self, bot: u16) {
+        let fill = self.blank_cell();
+        self.push_line_with(bot, fill);
+    }
+
+    /// Scroll the top row into history, adding a row of `fill` at `bot`.
+    fn push_line_with(&mut self, bot: u16, fill: Cell) {
         let rows = self.rows as usize;
         let cols = self.cols as usize;
-        let fill = self.blank_cell();
         self.ver += 1;
         let v = self.ver;
         let recycle = |mut r: Row| -> Row {
@@ -2419,7 +2453,7 @@ impl Term {
         if clear_wrap || !self.full_width() {
             self.rows_will_be_shifted(y, self.bot);
         }
-        if clear_wrap {
+        if clear_wrap && self.full_width() {
             self.clear_wrap_flags(y + n, self.bot);
         }
         if self.full_width() {
@@ -2436,14 +2470,31 @@ impl Term {
         let fill = self.blank_cell();
         for yy in y..=self.bot {
             let src = yy + n;
-            let cells: Vec<Cell> = if src <= self.bot {
-                self.arow_ro(src).cells[l..rr].to_vec()
-            } else {
-                vec![fill; rr - l]
-            };
-            let r = self.arow(yy);
-            r.cells[l..rr].copy_from_slice(&cells);
-            r.clear_gr_range(l, rr);
+            self.move_span(yy, (src <= self.bot).then_some(src), l, rr, fill);
+        }
+    }
+
+    /// Copy columns [l, rr) of active row `src` (or `fill` when None) onto
+    /// row `dst`, graphemes included.
+    fn move_span(&mut self, dst: u16, src: Option<u16>, l: usize, rr: usize, fill: Cell) {
+        let (cells, gr): (Vec<Cell>, Vec<(u16, Box<[u32]>)>) = match src {
+            Some(src) => {
+                let r = self.arow_ro(src);
+                let gr =
+                    r.gr.iter()
+                        .flat_map(|g| g.iter())
+                        .filter(|(x, _)| (l..rr).contains(&(*x as usize)))
+                        .cloned()
+                        .collect();
+                (r.cells[l..rr].to_vec(), gr)
+            }
+            None => (vec![fill; rr - l], Vec::new()),
+        };
+        let r = self.arow(dst);
+        r.cells[l..rr].copy_from_slice(&cells);
+        r.clear_gr_range(l, rr);
+        for (x, cps) in gr {
+            r.set_gr(x as usize, &cps);
         }
     }
 
@@ -2489,7 +2540,7 @@ impl Term {
             }
             let row = self.arow(y);
             if head {
-                row.cells[cols - 1].set_wide(W_NARROW);
+                row.cells[cols - 1].set_narrow_blank();
             }
             for (x, tail) in [(l.wrapping_sub(1), l), (r, r + 1)]
                 .into_iter()
@@ -2499,8 +2550,8 @@ impl Term {
                 row.clear_gr(x);
                 let cell = &mut row.cells[x];
                 *cell = Cell { c: 0, ..*cell };
-                cell.set_wide(W_NARROW);
-                row.cells[tail].set_wide(W_NARROW);
+                cell.set_narrow_blank();
+                row.cells[tail].set_narrow_blank();
             }
         }
     }
@@ -2524,7 +2575,9 @@ impl Term {
         }
         let rows = self.rows as usize;
         self.rows_will_be_shifted(y, self.bot);
-        if y + n <= self.bot {
+        // Only full-width moves drop wrap flags; with left/right margins
+        // the rows keep them (Ghostty).
+        if y + n <= self.bot && self.full_width() {
             self.clear_wrap_flags(y, self.bot - n);
         }
         if self.full_width() {
@@ -2541,14 +2594,7 @@ impl Term {
         let fill = self.blank_cell();
         let mut yy = self.bot;
         loop {
-            let cells: Vec<Cell> = if yy >= y + n {
-                self.arow_ro(yy - n).cells[l..rr].to_vec()
-            } else {
-                vec![fill; rr - l]
-            };
-            let r = self.arow(yy);
-            r.cells[l..rr].copy_from_slice(&cells);
-            r.clear_gr_range(l, rr);
+            self.move_span(yy, (yy >= y + n).then(|| yy - n), l, rr, fill);
             if yy == y {
                 break;
             }
@@ -2772,33 +2818,36 @@ impl Term {
         }
     }
 
-    /// Ghostty's Cell.isEmpty: no text, narrow, and not a background-only
-    /// (BCE) fill.
-    fn cell_is_empty(&self, c: &Cell) -> bool {
-        c.cp() == 0
-            && c.wide() == W_NARROW
-            && (c.s == 0
-                || self.styles.items.get(c.s as usize).is_none_or(|st| {
-                    st.bg == C_NONE
-                        || *st
-                            != Style {
-                                bg: st.bg,
-                                ..Default::default()
-                            }
-                }))
+    /// Per style id, whether it only sets a background.
+    fn bce_styles(&self) -> Vec<bool> {
+        self.styles
+            .items
+            .iter()
+            .map(|st| {
+                st.bg != C_NONE
+                    && *st
+                        == Style {
+                            bg: st.bg,
+                            ..Default::default()
+                        }
+            })
+            .collect()
     }
 
     fn scroll_clear(&mut self) {
+        let bce = self.bce_styles();
         let mut last = None;
         for y in (0..self.rows).rev() {
-            if !self.arow_ro(y).cells.iter().all(|c| self.cell_is_empty(c)) {
+            if !self.arow_ro(y).cells.iter().all(|c| cell_empty(c, &bce)) {
                 last = Some(y);
                 break;
             }
         }
         if let Some(l) = last {
+            // Ghostty grows the page list here: the new rows are plain
+            // blanks, not BCE fills.
             for _ in 0..=l {
-                self.push_line(self.rows - 1);
+                self.push_line_with(self.rows - 1, BLANK);
             }
             // The cursor stays on its row, which moved up with the content;
             // if that row went into history it lands at the top-left.
@@ -3321,9 +3370,10 @@ impl Term {
                 self.cursor_up(self.p(0, 1));
                 self.cr();
             }
+            // Like HPR/VPR, Ghostty passes the absolute row to setCursorPos,
+            // which adds the origin-mode offset again.
             (0, 0, b'G') | (0, 0, b'`') => {
-                let row = cur!(self).y + 1 - if self.mode(MD_ORIGIN) { self.top } else { 0 };
-                let row = row.max(1);
+                let row = cur!(self).y + 1;
                 self.set_cursor(row, self.p(0, 1));
             }
             (0, 0, b'H') | (0, 0, b'f') => self.set_cursor(self.p(0, 1), self.p(1, 1)),
@@ -3348,7 +3398,13 @@ impl Term {
             }
             (0, 0, b'P') => self.delete_chars(self.p(0, 1)),
             (0, 0, b'S') => {
-                if self.top == 0 && self.full_width() {
+                // Ghostty scrolls into history only with scrollback or a region
+                // reaching the last row; otherwise SU is deleteLines.
+                let no_scrollback = self.alt || self.max_bytes == 0;
+                if self.top == 0
+                    && self.full_width()
+                    && (!no_scrollback || self.bot == self.rows - 1)
+                {
                     self.scroll_up(self.p(0, 1));
                 } else {
                     self.delete_lines_at(self.top, self.p(0, 1), true);
@@ -3380,8 +3436,8 @@ impl Term {
             (b'>', 0, b'c') => self.reply("\x1b[>1;0;0c"),
             (b'=', 0, b'c') => self.reply("\x1bP!|00000000\x1b\\"),
             (0, 0, b'd') => {
-                let col = cur!(self).x + 1 - if self.mode(MD_ORIGIN) { self.left } else { 0 };
-                self.set_cursor(self.p(0, 1), col.max(1));
+                let col = cur!(self).x + 1;
+                self.set_cursor(self.p(0, 1), col);
             }
             // TBC needs its parameter in Ghostty; a bare `CSI g` is ignored.
             (0, 0, b'g') if self.np != 1 => {}
@@ -4018,6 +4074,7 @@ impl Term {
         let old_cols = self.cols;
         let old_rows = self.rows;
         let reflow = self.mode(MD_WRAP);
+        let bce = self.bce_styles();
         // primary
         {
             let cur = self.scr[0].cur;
@@ -4034,6 +4091,7 @@ impl Term {
                 reflow && cols != old_cols,
                 true,
                 &mut self.scr[0].cap_cols,
+                &bce,
                 &mut self.ver,
             );
             self.scr[0].lines = nl;
@@ -4056,6 +4114,7 @@ impl Term {
                 false,
                 false,
                 &mut self.scr[1].cap_cols,
+                &bce,
                 &mut self.ver,
             );
             self.scr[1].lines = nl;
@@ -4239,6 +4298,7 @@ fn resize_screen(
     reflow: bool,
     primary: bool,
     cap_cols: &mut u16,
+    bce: &[bool],
     ver: &mut u64,
 ) -> (VecDeque<Row>, ResizedCursors) {
     let mut out = std::mem::take(lines);
@@ -4281,7 +4341,7 @@ fn resize_screen(
             row.flags &= !(RF_WRAP | RF_CONT);
             if let Some(l) = row.cells.get_mut(oc - 1) {
                 if l.wide() == W_HEAD {
-                    l.set_wide(W_NARROW);
+                    l.set_narrow_blank();
                 }
             }
             *ver += 1;
@@ -4289,11 +4349,11 @@ fn resize_screen(
         }
     }
     if reflow && cols > old_cols {
-        reflow_step(&mut out, oc, c, or, &mut pins, orig_cy, ver);
+        reflow_step(&mut out, oc, c, or, &mut pins, orig_cy, bce, ver);
         resize_rows(&mut out, or, r, &pins, orig_cy, c, ver);
     } else if reflow {
         resize_rows(&mut out, or, r, &pins, orig_cy, oc, ver);
-        reflow_step(&mut out, oc, c, r, &mut pins, orig_cy, ver);
+        reflow_step(&mut out, oc, c, r, &mut pins, orig_cy, bce, ver);
     } else {
         // Ghostty resizes columns before rows, so cut-off cells no longer
         // keep a row from being trimmed.
@@ -4396,12 +4456,13 @@ fn reflow_step(
     // Ghostty's resizeCols measures the rows below the cursor with the
     // cursor row from before the row resize, against the new row count.
     orig_cy: usize,
+    bce: &[bool],
     ver: &mut u64,
 ) {
     let Some(cp) = pins[0] else { return };
     let remaining = screen_rows.saturating_sub(orig_cy + 1);
     let wrapped_before = count_cont(out, screen_rows, cp.y);
-    let mut nl = reflow_lines(out, old_cols, cols, pins, ver);
+    let mut nl = reflow_lines(out, old_cols, cols, pins, bce, ver);
     while nl.len() < screen_rows {
         *ver += 1;
         nl.push_back(Row::new(cols, BLANK, *ver));
@@ -4452,11 +4513,21 @@ fn prompt_start(lines: &VecDeque<Row>, from: usize) -> Option<usize> {
     }
 }
 
+/// Ghostty's Cell.isEmpty: no text, narrow, and not a background-only fill
+/// (`bce[s]` marks styles that only set a background, which Ghostty stores
+/// as bg_color content).
+fn cell_empty(c: &Cell, bce: &[bool]) -> bool {
+    c.cp() == 0
+        && c.wide() == W_NARROW
+        && (c.c & PEN_BLANK != 0 || !bce.get(c.s as usize).copied().unwrap_or(false))
+}
+
 fn reflow_lines(
     lines: &mut VecDeque<Row>,
     old_cols: usize,
     cols: usize,
     pins: &mut [Option<RPos>; 2],
+    bce: &[bool],
     ver: &mut u64,
 ) -> VecDeque<Row> {
     let mut out: VecDeque<Row> = VecDeque::with_capacity(lines.len());
@@ -4467,15 +4538,23 @@ fn reflow_lines(
     let mut news: [Option<(usize, usize)>; 2] = [None; 2];
     let mut abs = 0usize;
     let mut pending_blank = 0usize;
+    // Where Ghostty's reflow cursor stopped after the last written row. It
+    // only moves to the next row when the next row is written, so pins
+    // clamped at the start of a line use this stale column.
+    let mut last_x = 0usize;
     let orig = *pins;
     let src = std::mem::take(lines);
     let n = src.len();
     let mut it = src.into_iter();
     while abs < n {
+        // Ghostty's viewport pin sits on the screen's first row, so that row
+        // is always written (one cell when blank).
+        let viewport_row = abs == 0;
         logical.clear();
         lgr.clear();
         let mut offs: [Option<usize>; 2] = [None; 2];
         let mut srcs: Vec<(usize, u8)> = Vec::new();
+        let mut heads: Vec<usize> = Vec::new();
         let mut first = true;
         loop {
             let Some(r) = it.next() else { break };
@@ -4502,11 +4581,15 @@ fn reflow_lines(
                 if let Some(l) = cells.last() {
                     if l.wide() == W_HEAD {
                         cells.pop();
+                        // Ghostty writes nothing for the head, but reaching
+                        // it with a full row still wraps to a new row.
+                        heads.push(start + cells.len());
                     }
                 }
             } else {
                 let mut e = cells.len();
-                while e > 0 && cells[e - 1] == BLANK {
+                // Ghostty writes a row up to its last non-empty cell.
+                while e > 0 && cell_empty(&cells[e - 1], bce) {
                     e -= 1;
                 }
                 let trimmed = e;
@@ -4515,7 +4598,8 @@ fn reflow_lines(
                     // Other pins past the content are pulled into the
                     // destination row; the cursor keeps its column.
                     if i != 0 && *x >= trimmed {
-                        *x = (*x).min(cols - 1 - start % cols);
+                        let at = if start == 0 { last_x } else { start % cols };
+                        *x = (*x).min(cols - 1 - at);
                     }
                     e = e.max(*x + 1);
                 }
@@ -4554,7 +4638,11 @@ fn reflow_lines(
             }
         }
         // Blank lines are deferred so trailing blanks are never written.
-        if logical.is_empty() && offs.iter().all(Option::is_none) && lflags & RF_PROMPT_ANY == 0 {
+        if logical.is_empty()
+            && offs.iter().all(Option::is_none)
+            && lflags & RF_PROMPT_ANY == 0
+            && !viewport_row
+        {
             pending_blank += 1;
             continue;
         }
@@ -4574,6 +4662,7 @@ fn reflow_lines(
         let mut first_row = true;
         let mut src_i = 0;
         let mut src_flag = lflags;
+        let mut head_i = 0;
         let push_row =
             |row: &mut Row, out: &mut VecDeque<Row>, ver: &mut u64, wrap: bool, cont: bool| {
                 *ver += 1;
@@ -4595,6 +4684,19 @@ fn reflow_lines(
                 }
                 out.push_back(r);
             };
+        // A dropped spacer head at the current offset wraps a full row.
+        macro_rules! head_wrap {
+            ($k:expr) => {
+                while head_i < heads.len() && heads[head_i] <= $k {
+                    if heads[head_i] == $k && row.cells.len() >= cols {
+                        push_row(&mut row, &mut out, ver, true, !first_row);
+                        row.flags = src_flag;
+                        first_row = false;
+                    }
+                    head_i += 1;
+                }
+            };
+        }
         while k < logical.len() {
             let c = logical[k];
             let w = c.wide();
@@ -4603,6 +4705,7 @@ fn reflow_lines(
                 continue;
             }
             let need = if w == W_WIDE { 2 } else { 1 };
+            head_wrap!(k);
             while src_i < srcs.len() && srcs[src_i].0 <= k {
                 src_flag = srcs[src_i].1;
                 row.flags = (row.flags & !RF_PROMPT_ANY) | src_flag;
@@ -4644,7 +4747,14 @@ fn reflow_lines(
             } else {
                 row.cells.push(c);
                 if need == 2 {
-                    row.cells.push(Cell::mk(0, W_TAIL, c.s, c.l));
+                    // Ghostty copies the tail cell as is (it may carry a
+                    // different pen than the wide char).
+                    let tail = logical
+                        .get(k + 1)
+                        .copied()
+                        .filter(|t| t.wide() == W_TAIL)
+                        .unwrap_or(Cell::mk(0, W_TAIL, c.s, c.l));
+                    row.cells.push(tail);
                 }
             }
             for i in 0..2 {
@@ -4655,6 +4765,7 @@ fn reflow_lines(
             }
             k += 1;
         }
+        head_wrap!(logical.len());
         for i in 0..2 {
             let Some(off) = offs[i] else { continue };
             if off >= logical.len() && news[i].is_none() {
@@ -4668,6 +4779,11 @@ fn reflow_lines(
                 news[i] = Some((y, x));
             }
         }
+        last_x = if logical.is_empty() && viewport_row && offs.iter().all(Option::is_none) {
+            1
+        } else {
+            row.cells.len().min(cols - 1)
+        };
         push_row(&mut row, &mut out, ver, false, !first_row);
         for i in 0..2 {
             if let Some((y, x)) = news[i].take() {
