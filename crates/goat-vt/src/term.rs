@@ -2130,11 +2130,12 @@ impl Term {
                     cur!(self).x += 1;
                     self.print_cell(0, W_TAIL);
                     let cu = &mut cur!(self);
+                    // Ghostty leaves a pending wrap set here: after a resize
+                    // keeps it, the next print still wraps.
                     if cu.x == right_limit - 1 {
                         cu.pending = true;
                     } else {
                         cu.x += 1;
-                        cu.pending = false;
                     }
                 }
             }
@@ -2566,7 +2567,10 @@ impl Term {
             let wide_at = |x: usize| row.cells.get(x).map_or(W_NARROW, |c| c.wide());
             let head = edge && wide_at(cols - 1) == W_HEAD;
             let split_l = l > 0 && wide_at(l) == W_TAIL;
-            let split_r = r + 1 < cols && wide_at(r) == W_WIDE;
+            // A wide char in the last column without a tail (left by a
+            // non-reflow shrink) is cleared too: Ghostty's tail write lands
+            // in the page's spare capacity.
+            let split_r = wide_at(r) == W_WIDE;
             if !(head || split_l || split_r) {
                 continue;
             }
@@ -2583,7 +2587,9 @@ impl Term {
                 let cell = &mut row.cells[x];
                 *cell = Cell { c: 0, ..*cell };
                 cell.set_narrow_blank();
-                row.cells[tail].set_narrow_blank();
+                if let Some(t) = row.cells.get_mut(tail) {
+                    t.set_narrow_blank();
+                }
             }
         }
     }

@@ -2166,3 +2166,27 @@ fn reflow_clamps_a_pin_past_the_content_from_the_real_column() {
     assert_eq!(terminal.scrollback_rows().unwrap(), 1);
     assert_eq!(terminal.cursor_y().unwrap(), 2);
 }
+
+#[test]
+fn row_shifts_clear_a_tailless_wide_char_in_the_last_column() {
+    // A non-reflow shrink leaves a wide char in the new last column; moving
+    // the row with IL clears it, like Ghostty.
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write("\x1b[?7labcdefg漢".as_bytes());
+    terminal.resize(8, 3, 8, 16).unwrap();
+    terminal.write(b"\x1b[L");
+    assert_eq!(active_rows(&terminal)[1].0.trim_end(), "abcdefg");
+}
+
+#[test]
+fn vs16_widening_keeps_a_pending_wrap() {
+    // The resize keeps the pending wrap of the full row; widening the last
+    // char keeps it too, so the next print wraps.
+    let mut terminal = Terminal::new(10, 24, 0).unwrap();
+    terminal.write(b"0123456789");
+    terminal.resize(20, 20, 8, 16).unwrap();
+    terminal.write("\u{fe0f}ü".as_bytes());
+    let rows = active_rows(&terminal);
+    assert_eq!(rows[1].0.trim_end(), "ü");
+    assert_eq!(terminal.cursor_y().unwrap(), 1);
+}
