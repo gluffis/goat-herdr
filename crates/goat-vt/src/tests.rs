@@ -1917,3 +1917,36 @@ fn resize_clears_the_prompt_only_when_the_shell_redraws_it() {
         ["$", "out"]
     );
 }
+
+#[test]
+fn non_reflow_shrink_only_clears_the_cut_off_cells() {
+    // A wide char in the new last column keeps its width.
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write("\x1b[?1049habcdefg漢".as_bytes());
+    terminal.resize(8, 3, 8, 16).unwrap();
+    assert_eq!(row_cells(&terminal, 0)[7].0, CellWide::Wide);
+    // Columns shrink before rows, so a row whose content was cut off is
+    // trimmed instead of pushing the cursor row out.
+    let mut terminal = Terminal::new(10, 6, 0).unwrap();
+    terminal.write(b"\x1b[?1049h\x1b[6;9Hx\x1b[Ho");
+    terminal.resize(5, 2, 8, 16).unwrap();
+    assert_eq!(active_rows(&terminal)[0].0.trim_end(), "o");
+}
+
+#[test]
+fn the_alt_screen_is_sized_when_first_entered() {
+    // Created at 10 columns, growing to 15 rebuilds its rows.
+    let mut terminal = Terminal::new(20, 3, 0).unwrap();
+    terminal.resize(10, 3, 8, 16).unwrap();
+    terminal.write(b"\x1b[?1049habcdefghijk");
+    terminal.resize(15, 3, 8, 16).unwrap();
+    assert!(!active_rows(&terminal)[0].1);
+}
+
+#[test]
+fn prompt_redraw_starts_at_the_cursor_row_without_a_prompt_above() {
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write("\x1bc0123456789\x1b]133;B\x07#\u{fe0f}\u{20e3}".as_bytes());
+    terminal.resize(12, 3, 8, 16).unwrap();
+    assert!(active_rows(&terminal)[0].0.starts_with("0123456789"));
+}

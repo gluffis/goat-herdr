@@ -1223,6 +1223,9 @@ pub(crate) struct Term {
     /// The cursor shape of the inactive screen: Ghostty keeps it on each
     /// screen's cursor.
     other_cursor_style: u8,
+    /// Whether the alternate screen exists yet: Ghostty creates it on first
+    /// use at the current size, which sets its page capacity.
+    alt_made: bool,
     /// How the shell redraws its prompt on resize (REDRAW_*). Ghostty's C
     /// API starts with "no redraw" for embedders, while a full reset restores
     /// the terminal default ("redraw all").
@@ -1303,6 +1306,7 @@ impl Term {
             mok2: false,
             cursor_style: 0,
             other_cursor_style: 0,
+            alt_made: false,
             prompt_redraw: REDRAW_NONE,
             cell_w: 0,
             cell_h: 0,
@@ -2956,6 +2960,10 @@ impl Term {
         cur!(self).link = 0;
         // The screen being left keeps its cursor shape; the new one copies it.
         self.other_cursor_style = self.cursor_style;
+        if to_alt && !self.alt_made {
+            self.alt_made = true;
+            self.scr[1].cap_cols = self.cols;
+        }
         let c = cur!(self);
         let sem = (
             self.scr[self.alt as usize].sem,
@@ -4283,35 +4291,32 @@ fn resize_screen(
     if reflow && cols > old_cols {
         reflow_step(&mut out, oc, c, or, &mut pins, orig_cy, ver);
         resize_rows(&mut out, or, r, &pins, orig_cy, c, ver);
-    } else {
+    } else if reflow {
         resize_rows(&mut out, or, r, &pins, orig_cy, oc, ver);
-        if reflow {
-            reflow_step(&mut out, oc, c, r, &mut pins, orig_cy, ver);
-        } else {
-            for row in out.iter_mut() {
-                if row.cells.len() > c {
-                    row.cells.truncate(c);
-                    if let Some(g) = &mut row.gr {
-                        g.retain(|(x, _)| (*x as usize) < c);
-                        if g.is_empty() {
-                            row.gr = None;
-                        }
+        reflow_step(&mut out, oc, c, r, &mut pins, orig_cy, ver);
+    } else {
+        // Ghostty resizes columns before rows, so cut-off cells no longer
+        // keep a row from being trimmed.
+        for row in out.iter_mut() {
+            if row.cells.len() > c {
+                // Ghostty only clears the cut-off cells: a wide char in the
+                // new last column keeps its width without the tail, and the
+                // wrap flag stays.
+                row.cells.truncate(c);
+                if let Some(g) = &mut row.gr {
+                    g.retain(|(x, _)| (*x as usize) < c);
+                    if g.is_empty() {
+                        row.gr = None;
                     }
-                    if row.cells.last().is_some_and(|l| l.wide() == W_WIDE) {
-                        if let Some(l) = row.cells.last_mut() {
-                            *l = BLANK;
-                        }
-                    }
-                    // Ghostty's non-reflow shrink only clears cells; the
-                    // wrap flag stays.
                 }
-                *ver += 1;
-                row.ver = *ver;
             }
-            for p in pins.iter_mut().flatten() {
-                p.x = p.x.min(c - 1);
-            }
+            *ver += 1;
+            row.ver = *ver;
         }
+        for p in pins.iter_mut().flatten() {
+            p.x = p.x.min(c - 1);
+        }
+        resize_rows(&mut out, or, r, &pins, orig_cy, c, ver);
     }
     let mut popped = 0;
     if !primary {
@@ -4432,11 +4437,13 @@ fn prompt_start(lines: &VecDeque<Row>, from: usize) -> Option<usize> {
                     return Some(top - 1);
                 }
                 if p & RF_PROMPT_CONT == 0 {
-                    break;
+                    return Some(top);
                 }
                 top -= 1;
             }
-            return Some(top);
+            // Continuations up to the first row (trimmed scrollback):
+            // Ghostty falls back to the row it started from.
+            return Some(i);
         }
         if i == 0 {
             return None;
