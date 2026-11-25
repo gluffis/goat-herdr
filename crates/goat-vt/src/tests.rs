@@ -2381,3 +2381,123 @@ fn soft_reset_is_ignored_like_ghostty() {
         (2, 1)
     );
 }
+
+fn reply_strings(input: &[u8]) -> Vec<String> {
+    replies_for(input)
+        .into_iter()
+        .map(|r| String::from_utf8(r).unwrap())
+        .collect()
+}
+
+fn palette_3_after(spec: &str) -> Vec<String> {
+    reply_strings(format!("\x1b]4;3;{spec}\x1b\\\x1b]4;3;?\x1b\\").as_bytes())
+}
+
+#[test]
+fn osc_colors_accept_x11_names_and_ghostty_spec_forms() {
+    let red = vec!["\x1b]4;3;rgb:ffff/0000/0000\x1b\\".to_string()];
+    for spec in [
+        "red",
+        "RED",
+        " red\t",
+        "#f00",
+        "#fff000000",
+        "f00",
+        "rgb:f/0/0",
+        "rgbi:1/0/-0",
+    ] {
+        assert_eq!(palette_3_after(spec), red, "{spec:?}");
+    }
+    assert_eq!(
+        palette_3_after("light goldenrod yellow"),
+        vec!["\x1b]4;3;rgb:fafa/fafa/d2d2\x1b\\".to_string()]
+    );
+    // Components are scaled by truncating division, like Ghostty.
+    assert_eq!(
+        palette_3_after("rgb:800/0/0"),
+        vec!["\x1b]4;3;rgb:7f7f/0000/0000\x1b\\".to_string()]
+    );
+    // Unknown names and malformed specs leave the color alone.
+    let default = palette_3_after("nosuch");
+    for spec in ["rgb:+1/0/0", "rgbi:1.5/0/0", "#ffff", "rgb:1/2/3/4"] {
+        assert_eq!(palette_3_after(spec), default, "{spec:?}");
+    }
+}
+
+#[test]
+fn osc_color_lists_skip_empty_fields_and_stop_at_bad_specs() {
+    // Empty fields are skipped; a bad spec ends the list.
+    assert_eq!(
+        reply_strings(b"\x1b]4;;3;red;;4;nope;5;blue\x1b\\\x1b]4;3;?;5;?\x1b\\")[0],
+        "\x1b]4;3;rgb:ffff/0000/0000\x1b\\\x1b]4;5;rgb:b2b2/9494/bbbb\x1b\\"
+    );
+    // A reset with arguments is ignored, and OSC 104 without a valid index
+    // resets the whole palette.
+    assert_eq!(
+        reply_strings(b"\x1b]11;red\x1b\\\x1b]111;5\x1b\\\x1b]11;?\x1b\\"),
+        vec!["\x1b]11;rgb:ffff/0000/0000\x1b\\".to_string()]
+    );
+    assert_eq!(
+        reply_strings(b"\x1b]4;3;red\x1b\\\x1b]104;x\x1b\\\x1b]4;3;?\x1b\\"),
+        reply_strings(b"\x1b]4;3;?\x1b\\")
+    );
+    // OSC numbers are plain decimals.
+    assert!(reply_strings(b"\x1b]04;3;?\x1b\\").is_empty());
+}
+
+#[test]
+fn full_reset_keeps_palette_and_dynamic_colors() {
+    assert_eq!(
+        reply_strings(b"\x1b]4;3;red\x1b\\\x1b]11;blue\x1b\\\x1bc\x1b]4;3;?\x1b\\\x1b]11;?\x1b\\"),
+        vec![
+            "\x1b]4;3;rgb:ffff/0000/0000\x1b\\".to_string(),
+            "\x1b]11;rgb:0000/0000/ffff\x1b\\".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn deccolm_resizes_only_when_mode_40_allows_it() {
+    let mut terminal = Terminal::new(10, 3, 0).unwrap();
+    terminal.write(b"AB\x1b[?3h");
+    assert_eq!(terminal.cols().unwrap(), 10);
+    assert_eq!(first_row_after(b"AB\x1b[?3h"), "AB");
+    terminal.write(b"\x1b[?40h\x1b[?3h");
+    assert_eq!(terminal.cols().unwrap(), 132);
+    assert!(terminal
+        .read_text_viewport((0, 0), (131, 0), false)
+        .unwrap()
+        .trim()
+        .is_empty());
+    terminal.write(b"\x1b[?3l");
+    assert_eq!(terminal.cols().unwrap(), 80);
+    assert_eq!(
+        reply_strings(b"\x1b[?3h\x1b[?3$p"),
+        vec!["\x1b[?3;2$y".to_string()]
+    );
+}
+
+#[test]
+fn visibility_reports_answer_mode_2033_and_dsr_998() {
+    let report = "\x1b[?999;1n".to_string();
+    assert_eq!(reply_strings(b"\x1b[?2033h"), vec![report.clone()]);
+    assert_eq!(reply_strings(b"\x1b[?998n"), vec![report.clone()]);
+    assert_eq!(reply_strings(b"\x1b[?998;n"), vec![report]);
+    assert!(reply_strings(b"\x1b[?2033l\x1b[?998;1n").is_empty());
+}
+
+#[test]
+fn device_status_reports_follow_ghostty() {
+    // No DECXCPR, and a trailing separator adds no parameter.
+    assert!(reply_strings(b"\x1b[?6n").is_empty());
+    assert_eq!(reply_strings(b"\x1b[6;n"), vec!["\x1b[1;1R".to_string()]);
+    assert_eq!(reply_strings(b"\x1b[?;$p"), vec!["\x1b[?0;0$y".to_string()]);
+}
+
+#[test]
+fn osc_strings_drop_c0_controls() {
+    assert_eq!(
+        palette_3_after("re\nd\x01"),
+        vec!["\x1b]4;3;rgb:ffff/0000/0000\x1b\\".to_string()]
+    );
+}

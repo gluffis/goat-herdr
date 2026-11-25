@@ -15,6 +15,7 @@ mod input;
 mod kitty;
 mod term;
 mod terminfo;
+mod x11_colors;
 
 #[cfg(target_os = "linux")]
 mod native_image_sources;

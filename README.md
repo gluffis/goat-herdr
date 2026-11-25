@@ -48,10 +48,6 @@ Things upstream herdr supports that this build skipped or simplified.
 
 - [ ] **Kitty graphics animation.** Animation frames and controls (`a=f`, `a=a`, `a=c`) are ignored, and frame deletes (`d=f`) only delete whole images. Still images, placements, Unicode placeholders, and file media work.
 - [ ] **tmux control mode.** The DCS tmux protocol is not parsed.
-- [ ] **Window title stack.** Push and pop title (`CSI 22/23 t`) are ignored. goat-herdr reads titles from the raw output stream, so titles still work.
-- [ ] **X11 color names.** OSC 4/10/11/12 accept only `rgb:` and `#` color specs, not names like `red`.
-- [ ] **132-column mode (DECCOLM).** Only the screen clear is emulated; the width does not change.
-- [ ] **Mode 2033 (report visibility).** The mode can be set but nothing is reported.
 
 **Simplified behavior**
 

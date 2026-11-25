@@ -1119,6 +1119,8 @@ pub(crate) const MD_IGNORE_KEYPAD_NUMLOCK: u64 = dbit(1035);
 pub(crate) const MD_ALT_ESC_PREFIX: u64 = dbit(1036);
 pub(crate) const MD_GRAPHEME: u64 = dbit(2027);
 pub(crate) const MD_SYNC: u64 = dbit(2026);
+/// Mode 2033 visibility report: "potentially visible".
+const VISIBILITY_REPORT: &str = "\x1b[?999;1n";
 pub(crate) const MD_INBAND_SIZE: u64 = dbit(2048);
 pub(crate) const MD_INSERT: u64 = abit(4);
 pub(crate) const MD_LNM: u64 = abit(20);
@@ -1217,6 +1219,7 @@ impl Screen {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct DynColor {
     pub ovr: Option<Rgb>,
 }
@@ -1657,6 +1660,8 @@ impl Term {
                         self.ni = 0;
                     }
                     0x18 | 0x1a => self.st = St::Ground,
+                    // Other C0 controls are dropped from the string (Ghostty).
+                    0x00..=0x1f => {}
                     _ => {
                         if self.buf.len() < OSC_MAX {
                             self.buf.push(b);
@@ -3337,15 +3342,31 @@ impl Term {
                         return true;
                     }
                 }
-                3 if self.mode(dbit(40)) => {
-                    // 132-column switching is not supported; clear like xterm.
-                    let fill = BLANK;
-                    for y in 0..self.rows {
-                        self.clear_row(y, fill);
+                3 => {
+                    // DECCOLM (Ghostty's deccolm): without mode 40 it only
+                    // stays reset; with it the terminal becomes 132 or 80
+                    // columns wide, is cleared, and the cursor goes home.
+                    if !self.mode(dbit(40)) {
+                        self.modes &= !m;
+                        return true;
                     }
-                    self.top = 0;
-                    self.bot = self.rows - 1;
+                    if on {
+                        self.modes |= m;
+                    } else {
+                        self.modes &= !m;
+                    }
+                    self.resize(if on { 132 } else { 80 }, self.rows);
+                    self.erase_display(2, false);
                     self.set_cursor(1, 1);
+                    return true;
+                }
+                2033 if on => {
+                    // Enabling always reports visibility. The server does not
+                    // track pane visibility, so like upstream the pane is
+                    // reported as potentially visible.
+                    self.modes |= m;
+                    self.reply(VISIBILITY_REPORT);
+                    return true;
                 }
                 _ => {}
             }
@@ -3490,6 +3511,8 @@ impl Term {
                 self.scr[0].gfx.limits.clone(),
                 self.kitty_apc_max,
             ),
+            // Ghostty's full reset leaves the palette and the dynamic colors.
+            (self.palette, self.fg, self.bg, self.cursor_color),
         );
         *self = Term::new(cols, rows, max);
         // Kitty storage is emptied but keeps its limits (Ghostty).
@@ -3507,7 +3530,7 @@ impl Term {
         self.height_px = keep.7;
         self.color_scheme = keep.8;
         self.default_palette = keep.9;
-        self.palette = keep.9;
+        (self.palette, self.fg, self.bg, self.cursor_color) = keep.15;
         // Keep versions monotonic so render diffing never confuses old rows.
         let base = keep.10 + 1;
         for (i, r) in self.all_rows_mut().enumerate() {
@@ -3693,7 +3716,8 @@ impl Term {
                     self.mok2 = false;
                 }
             }
-            (0, 0, b'n') | (b'?', 0, b'n') if self.np != 1 => {}
+            // A trailing separator adds no parameter (Ghostty).
+            (0, 0, b'n') | (b'?', 0, b'n') if self.np - usize::from(self.trail_sep) != 1 => {}
             (0, 0, b'n') => match self.praw(0) {
                 5 => self.reply("\x1b[0n"),
                 6 => {
@@ -3708,12 +3732,9 @@ impl Term {
                 }
                 _ => {}
             },
+            // Ghostty answers only these two private reports (no DECXCPR).
             (b'?', 0, b'n') => match self.praw(0) {
-                6 => {
-                    let c = cur!(self);
-                    let s = format!("\x1b[?{};{}R", c.y + 1, c.x + 1);
-                    self.reply(&s);
-                }
+                998 => self.reply(VISIBILITY_REPORT),
                 996 => {
                     if let Some(cs) = self.color_scheme {
                         let s = format!("\x1b[?997;{cs}n");
@@ -3724,7 +3745,7 @@ impl Term {
             },
             // DECRQM: like Ghostty, only the DEC form with exactly one
             // parameter is answered; the ANSI form gets no reply.
-            (b'?', b'$', b'p') if self.np == 1 => {
+            (b'?', b'$', b'p') if self.np - usize::from(self.trail_sep) == 1 => {
                 let m = self.praw(0);
                 let st = match self.get_mode(m, false) {
                     Some(true) => 1,
@@ -3994,22 +4015,39 @@ impl Term {
             Some(p) => (&buf[..p], &buf[p + 1..]),
             None => (&buf[..], &[][..]),
         };
+        // Ghostty's OSC state machine takes plain decimal numbers only: no
+        // sign and no leading zero.
+        let canonical = !num.is_empty()
+            && num.iter().all(u8::is_ascii_digit)
+            && (num.len() == 1 || num[0] != b'0');
         let num: u32 = std::str::from_utf8(num)
             .ok()
+            .filter(|_| canonical)
             .and_then(|s| s.parse().ok())
             .unwrap_or(u32::MAX);
         match num {
+            // OSC 4/104/10-12 follow Ghostty's osc/parsers/color.zig: empty
+            // fields are skipped, indexes 256-260 name special colors (which
+            // have no effect), and a bad field ends a set but not a reset.
             4 => {
                 let s = String::from_utf8_lossy(rest).into_owned();
-                let mut it = s.split(';');
+                let mut it = s.split(';').filter(|t| !t.is_empty());
                 let mut resp = String::new();
                 while let (Some(idx), Some(spec)) = (it.next(), it.next()) {
-                    let Ok(idx) = idx.parse::<u8>() else { continue };
+                    let Some(idx) = zig_parse_u9(idx) else { break };
+                    if idx > 260 {
+                        break;
+                    }
                     if spec == "?" {
-                        let c = self.palette[idx as usize];
-                        resp.push_str(&format!("\x1b]4;{idx};{}{term}", rgb_report(c)));
-                    } else if let Some(c) = parse_color(spec) {
-                        self.palette[idx as usize] = c;
+                        if let Ok(i) = u8::try_from(idx) {
+                            let c = self.palette[i as usize];
+                            resp.push_str(&format!("\x1b]4;{i};{}{term}", rgb_report(c)));
+                        }
+                        continue;
+                    }
+                    let Some(c) = parse_color(spec) else { break };
+                    if let Ok(i) = u8::try_from(idx) {
+                        self.palette[i as usize] = c;
                         self.full_ver += 1;
                     }
                 }
@@ -4018,42 +4056,54 @@ impl Term {
                 }
             }
             104 => {
-                if rest.is_empty() {
-                    self.palette = self.default_palette;
-                } else {
-                    for idx in String::from_utf8_lossy(rest).split(';') {
-                        if let Ok(i) = idx.parse::<u8>() {
+                let s = String::from_utf8_lossy(rest).into_owned();
+                let mut any = false;
+                for idx in s.split(';').filter(|t| !t.is_empty()) {
+                    match zig_parse_u9(idx) {
+                        Some(i @ 0..=255) => {
                             self.palette[i as usize] = self.default_palette[i as usize];
+                            any = true;
                         }
+                        Some(256..=260) => any = true,
+                        _ => {}
                     }
+                }
+                if !any {
+                    self.palette = self.default_palette;
                 }
                 self.full_ver += 1;
             }
-            10..=12 => {
+            10..=19 => {
                 let s = String::from_utf8_lossy(rest).into_owned();
                 let mut n = num;
                 let mut resp = String::new();
-                for spec in s.split(';') {
-                    if n > 12 {
-                        break;
-                    }
+                for spec in s.split(';').filter(|t| !t.is_empty()) {
                     if spec == "?" {
                         let c = match n {
                             10 => self.fg.get(),
                             11 => self.bg.get(),
-                            _ => self.cursor_color.get().or(self.fg.get()),
+                            12 => self.cursor_color.get().or(self.fg.get()),
+                            _ => None,
                         };
                         if let Some(c) = c {
                             resp.push_str(&format!("\x1b]{n};{}{term}", rgb_report(c)));
                         }
-                    } else if let Some(c) = parse_color(spec) {
+                    } else {
+                        let Some(c) = parse_color(spec) else { break };
                         let slot = match n {
                             10 => &mut self.fg,
                             11 => &mut self.bg,
-                            _ => &mut self.cursor_color,
+                            12 => &mut self.cursor_color,
+                            _ => {
+                                n += 1;
+                                continue;
+                            }
                         };
                         slot.ovr = Some(c);
                         self.full_ver += 1;
+                    }
+                    if n == 19 {
+                        break;
                     }
                     n += 1;
                 }
@@ -4061,16 +4111,13 @@ impl Term {
                     self.reply(&resp);
                 }
             }
-            110 => {
-                self.fg.ovr = None;
-                self.full_ver += 1;
-            }
-            111 => {
-                self.bg.ovr = None;
-                self.full_ver += 1;
-            }
-            112 => {
-                self.cursor_color.ovr = None;
+            // Resets take no arguments; only separators may follow (Ghostty).
+            110..=112 if rest.iter().all(|&b| b == b';') => {
+                match num {
+                    110 => self.fg.ovr = None,
+                    111 => self.bg.ovr = None,
+                    _ => self.cursor_color.ovr = None,
+                }
                 self.full_ver += 1;
             }
             7 => self.pwd.push(rest.to_vec()),
@@ -4475,48 +4522,134 @@ fn rgb_report(c: Rgb) -> String {
     )
 }
 
+/// Parse an X11 color spec the way Ghostty's RGB.parse does: `#` with 1 to 4
+/// hex digits per component, an X11 color name (any case), bare 3 or 6 digit
+/// hex, `rgb:r/g/b` with 1 to 4 hex digits each, or `rgbi:` intensities from 0
+/// to 1. Spaces and tabs around the spec are ignored.
 pub(crate) fn parse_color(spec: &str) -> Option<Rgb> {
-    let spec = spec.trim();
-    if let Some(v) = spec.strip_prefix("rgb:") {
-        let mut it = v.split('/');
-        let mut comp = [0u8; 3];
-        for c in comp.iter_mut() {
-            let p = it.next()?;
-            if p.is_empty() || p.len() > 4 {
+    let s = spec.trim_matches([' ', '\t']);
+    let rgb = |c: [u8; 3]| Rgb {
+        r: c[0],
+        g: c[1],
+        b: c[2],
+    };
+    let split3 = |h: &str| -> Option<[u8; 3]> {
+        let k = h.len() / 3;
+        let p = |i: usize| h.get(i * k..(i + 1) * k).and_then(color_hex);
+        Some([p(0)?, p(1)?, p(2)?])
+    };
+    if let Some(h) = s.strip_prefix('#') {
+        return match h.len() {
+            3 | 6 | 9 | 12 => split3(h).map(rgb),
+            _ => None,
+        };
+    }
+    if s.is_empty() {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    if let Ok(i) = crate::x11_colors::X11_COLORS.binary_search_by(|e| e.0.cmp(lower.as_str())) {
+        return Some(rgb(crate::x11_colors::X11_COLORS[i].1));
+    }
+    if matches!(s.len(), 3 | 6) {
+        return split3(s).map(rgb);
+    }
+    let (rest, intensity) = if let Some(r) = s.strip_prefix("rgbi:") {
+        (r, true)
+    } else {
+        (s.strip_prefix("rgb:")?, false)
+    };
+    let mut it = rest.splitn(3, '/');
+    let mut comp = [0u8; 3];
+    for c in comp.iter_mut() {
+        let p = it.next()?;
+        *c = if intensity {
+            color_intensity(p)?
+        } else {
+            color_hex(p)?
+        };
+    }
+    Some(rgb(comp))
+}
+
+/// Zig's std.fmt.parseInt for a base-10 u9: an optional sign (`-` only for
+/// zero) and digits that underscores may separate.
+fn zig_parse_u9(s: &str) -> Option<u16> {
+    let (neg, d) = match s.as_bytes().first() {
+        Some(b'+') => (false, &s[1..]),
+        Some(b'-') => (true, &s[1..]),
+        _ => (false, s),
+    };
+    let b = d.as_bytes();
+    if b.is_empty() || b[0] == b'_' || b[b.len() - 1] == b'_' {
+        return None;
+    }
+    let mut n = 0u32;
+    for &c in b {
+        if c != b'_' {
+            n = n * 10 + (c as char).to_digit(10)?;
+            if n > 511 {
                 return None;
             }
-            let n = u32::from_str_radix(p, 16).ok()?;
-            let max = (1u32 << (4 * p.len())) - 1;
-            *c = ((n * 255 + max / 2) / max) as u8;
         }
-        if it.next().is_some() {
+    }
+    if neg && n != 0 {
+        return None;
+    }
+    Some(n as u16)
+}
+
+/// One color component of 1 to 4 hex digits, scaled to 8 bits by truncating
+/// division. Like Zig's parseUnsigned, underscores may separate digits.
+fn color_hex(p: &str) -> Option<u8> {
+    let b = p.as_bytes();
+    if b.is_empty() || b.len() > 4 || b[0] == b'_' || b[b.len() - 1] == b'_' {
+        return None;
+    }
+    let mut n = 0u32;
+    for &c in b {
+        if c != b'_' {
+            n = n * 16 + (c as char).to_digit(16)?;
+        }
+    }
+    let max = (1u32 << (4 * b.len())) - 1;
+    Some((n * 255 / max) as u8)
+}
+
+/// One `rgbi:` intensity: a decimal from 0 to 1 (Ghostty's fraction.parse).
+fn color_intensity(p: &str) -> Option<u8> {
+    let (neg, v) = match p.as_bytes().first() {
+        Some(b'+') => (false, &p[1..]),
+        Some(b'-') => (true, &p[1..]),
+        _ => (false, p),
+    };
+    let (int, frac) = v.split_once('.').unwrap_or((v, ""));
+    let mut ip = 0f64;
+    for c in int.bytes() {
+        if !c.is_ascii_digit() {
             return None;
         }
-        return Some(Rgb {
-            r: comp[0],
-            g: comp[1],
-            b: comp[2],
-        });
+        ip = ip * 10.0 + f64::from(c - b'0');
     }
-    if let Some(h) = spec.strip_prefix('#') {
-        let l = h.len();
-        if l == 0 || l % 3 != 0 || l > 12 {
+    let (mut fp, mut scale) = (0u64, 1u64);
+    for c in frac.bytes() {
+        if !c.is_ascii_digit() {
             return None;
         }
-        let k = l / 3;
-        let mut comp = [0u8; 3];
-        for (i, c) in comp.iter_mut().enumerate() {
-            let n = u32::from_str_radix(&h[i * k..(i + 1) * k], 16).ok()?;
-            // Old-style #rgb takes the high bits.
-            *c = (n >> (4 * k - 8.min(4 * k)) << (8 - 8.min(4 * k))) as u8;
+        if scale < 1_000_000_000_000_000 {
+            fp = fp * 10 + u64::from(c - b'0');
+            scale *= 10;
         }
-        return Some(Rgb {
-            r: comp[0],
-            g: comp[1],
-            b: comp[2],
-        });
     }
-    None
+    if int.len() + frac.len() == 0 {
+        return None;
+    }
+    let m = ip + fp as f64 / scale as f64;
+    let v = if neg { -m } else { m };
+    if !(0.0..=1.0).contains(&v) {
+        return None;
+    }
+    Some((v * 255.0) as u8)
 }
 
 /// Resize one screen the way Ghostty's page list does: rows and columns are resized
