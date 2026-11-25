@@ -288,7 +288,7 @@ fn root_and_command_group_help_point_agents_to_plain_text_docs() {
         for expected in [
             "Are you an AI? Use these resources ONLY IF your task specifically asks you to:",
             "goat-herdr --skill",
-            "https://github.com/herdrdev/herdr",
+            "https://github.com/gluffis/goat-herdr",
         ] {
             assert!(
                 stdout.contains(expected),

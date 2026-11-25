@@ -49,7 +49,7 @@ pub(crate) const AGENT_HELP_FOOTER: &str = concat!(
     "  Control goat-herdr panes, agents, or workspaces:\n",
     "    SKIP if a goat-herdr skill is already in your context. Otherwise run: goat-herdr --skill\n",
     "  Help a human understand or set up Herdr, or debug a problem with it:\n",
-    "    read the source and docs: https://github.com/herdrdev/herdr",
+    "    read the source and docs: https://github.com/gluffis/goat-herdr",
 );
 
 pub(crate) fn parse_token_assignment(raw: &str) -> Result<(String, Option<String>), String> {
