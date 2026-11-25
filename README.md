@@ -47,14 +47,9 @@ Things upstream herdr supports that this build skipped or simplified.
 **Missing features**
 
 - [ ] **Kitty graphics animation.** Animation frames and controls (`a=f`, `a=a`, `a=c`) are ignored, and frame deletes (`d=f`) only delete whole images. Still images, placements, Unicode placeholders, and file media work.
-- [ ] **Prompt redraw on resize.** With OSC 133 shell integration, Ghostty clears prompt lines on resize when the shell redraws its prompt. This build only records which rows are prompts.
-- [ ] **Protected cells.** DECSCA, plus erase commands (DECSED/DECSEL) that leave protected cells alone.
-- [ ] **Reverse wrap (DEC modes 45 and 1045).** The modes can be set, but Backspace never wraps to the previous line.
 - [ ] **tmux control mode.** The DCS tmux protocol is not parsed.
 - [ ] **Window title stack.** Push and pop title (`CSI 22/23 t`) are ignored. goat-herdr reads titles from the raw output stream, so titles still work.
 - [ ] **X11 color names.** OSC 4/10/11/12 accept only `rgb:` and `#` color specs, not names like `red`.
-- [ ] **Full DECRQSS replies.** The SGR query always answers `0m` instead of the current attributes. Only `m`, `r`, and ` q` are answered.
-- [ ] **Hyperlink IDs.** OSC 8 links are grouped by URI only; the `id=` parameter is ignored.
 - [ ] **132-column mode (DECCOLM).** Only the screen clear is emulated; the width does not change.
 - [ ] **Mode 2033 (report visibility).** The mode can be set but nothing is reported.
 

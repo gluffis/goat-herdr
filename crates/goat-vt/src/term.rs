@@ -27,6 +27,14 @@ const GR_BIT: u32 = 1 << 23;
 /// narrowed spacer or split wide char), so it is empty even when its style
 /// only sets a background; BCE fills are not.
 const PEN_BLANK: u32 = 1 << 24;
+/// Character protection (DECSCA or ISO SPA): selective erases skip the cell.
+const PROT: u32 = 1 << 25;
+
+/// Which protection was set most recently on a screen (Ghostty never resets
+/// it to off, so ECH knows whether ISO protection applies).
+pub(crate) const PROT_OFF: u8 = 0;
+pub(crate) const PROT_ISO: u8 = 1;
+pub(crate) const PROT_DEC: u8 = 2;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) struct Cell {
@@ -48,6 +56,10 @@ impl Cell {
     #[inline(always)]
     pub fn has_gr(self) -> bool {
         self.c & GR_BIT != 0
+    }
+    #[inline(always)]
+    fn protected(self) -> bool {
+        self.c & PROT != 0
     }
     #[inline(always)]
     pub fn mk(cp: u32, wide: u8, s: u16, l: u16) -> Cell {
@@ -1132,6 +1144,8 @@ pub(crate) struct Cursor {
     pub link: u16,
     pub cs: Charset,
     pub origin: bool,
+    /// Printed cells are protected.
+    pub protected: bool,
 }
 
 pub(crate) struct Screen {
@@ -1147,6 +1161,8 @@ pub(crate) struct Screen {
     /// end of the line (OSC 133;I). Not part of DECSC.
     sem: u8,
     sem_eol: bool,
+    /// The most recent protection mode (PROT_*).
+    protected_mode: u8,
     /// Kitty graphics images and placements of this screen.
     pub gfx: kitty::Storage,
 }
@@ -1167,6 +1183,7 @@ impl Screen {
             cap_cols: cols,
             sem: SEM_OUTPUT,
             sem_eol: false,
+            protected_mode: PROT_OFF,
             gfx: kitty::Storage::new(0, kitty::load::Limits::default()),
         }
     }
@@ -1954,9 +1971,15 @@ impl Term {
                     continue;
                 }
             }
-            let (x, y, pen, link) = {
+            let (x, y, pen, link, prot) = {
                 let c = cur!(self);
-                (c.x as usize, c.y, c.pen_id, c.link)
+                (
+                    c.x as usize,
+                    c.y,
+                    c.pen_id,
+                    c.link,
+                    if c.protected { PROT } else { 0 },
+                )
             };
             let row = self.arow(y);
             if row.cells.len() < cols {
@@ -1971,7 +1994,9 @@ impl Term {
                     slow = true;
                     break;
                 }
-                row.cells[xx] = Cell::mk(run[k] as u32, W_NARROW, pen, link);
+                let mut cell = Cell::mk(run[k] as u32, W_NARROW, pen, link);
+                cell.c |= prot;
+                row.cells[xx] = cell;
                 k += 1;
                 if xx == cols - 1 {
                     last = true;
@@ -2137,6 +2162,7 @@ impl Term {
                         let moved: Vec<u32> = self.arow_ro(y).extra(px as usize).to_vec();
                         {
                             let (pen, link) = (cur!(self).pen_id, cur!(self).link);
+                            let prot = if cur!(self).protected { PROT } else { 0 };
                             let r = self.arow(y);
                             if row_wrap {
                                 r.flags |= RF_WRAP;
@@ -2147,9 +2173,14 @@ impl Term {
                             // Ghostty prints the head with the current pen, but
                             // a cell with graphemes only loses its content.
                             *cell = if moved.is_empty() {
-                                Cell::mk(0, w, pen, link)
+                                let mut c = Cell::mk(0, w, pen, link);
+                                c.c |= prot;
+                                c
                             } else {
-                                let mut c = Cell { c: 0, ..*cell };
+                                let mut c = Cell {
+                                    c: cell.c & PROT,
+                                    ..*cell
+                                };
                                 c.set_wide(w);
                                 c
                             };
@@ -2261,6 +2292,9 @@ impl Term {
             // carries the pen's style, not a BCE background (Ghostty's
             // printCell(0, .narrow)).
             cell.set_narrow_blank();
+        }
+        if cu.protected {
+            cell.c |= PROT;
         }
         row.cells[x] = cell;
         if breaks_col0_wide {
@@ -2704,6 +2738,11 @@ impl Term {
 
     /// Clear cells [a, b) on active row y, splitting wide characters cleanly.
     fn clear_cells(&mut self, y: u16, a: usize, b: usize, fill: Cell) {
+        self.clear_cells_prot(y, a, b, fill, false);
+    }
+
+    /// Clear cells [a, b) of active row y; with `prot`, protected cells stay.
+    fn clear_cells_prot(&mut self, y: u16, a: usize, b: usize, fill: Cell, prot: bool) {
         let cols = self.cols as usize;
         let b = b.min(cols);
         if a >= b {
@@ -2718,6 +2757,15 @@ impl Term {
         }
         if b < cols && row.cells[b].wide() == W_TAIL {
             b += 1;
+        }
+        if prot {
+            for i in a..b {
+                if !row.cells[i].protected() {
+                    row.cells[i] = fill;
+                    row.clear_gr(i);
+                }
+            }
+            return;
         }
         for c in &mut row.cells[a..b] {
             *c = fill;
@@ -2839,24 +2887,35 @@ impl Term {
         cur!(self).pending = false;
     }
 
-    fn erase_line(&mut self, mode: u16) {
+    fn erase_line(&mut self, mode: u16, selective: bool) {
         let cu = cur!(self);
         let fill = self.blank_cell();
         let cols = self.cols as usize;
+        let prot = self.erase_protected(selective);
         match mode {
             0 => {
-                self.clear_cells(cu.y, cu.x as usize, cols, fill);
+                self.clear_cells_prot(cu.y, cu.x as usize, cols, fill, prot);
                 self.unwrap_row(cu.y);
             }
-            1 => self.clear_cells(cu.y, 0, cu.x as usize + 1, fill),
+            1 => self.clear_cells_prot(cu.y, 0, cu.x as usize + 1, fill, prot),
             2 => {
-                self.clear_cells(cu.y, 0, cols, fill);
+                self.clear_cells_prot(cu.y, 0, cols, fill, prot);
                 self.unwrap_row(cu.y);
             }
             // Ghostty ignores other modes entirely, keeping a pending wrap.
             _ => return,
         }
         cur!(self).pending = false;
+    }
+
+    /// Clear a whole row. With protection, protected cells and the row's
+    /// flags stay (Ghostty's clearRows).
+    fn clear_row_prot(&mut self, y: u16, fill: Cell, prot: bool) {
+        if prot {
+            self.clear_cells_prot(y, 0, self.cols as usize, fill, true);
+        } else {
+            self.clear_row(y, fill);
+        }
     }
 
     fn clear_row(&mut self, y: u16, fill: Cell) {
@@ -2868,20 +2927,21 @@ impl Term {
         r.flags = 0;
     }
 
-    fn erase_display(&mut self, mode: u16) {
+    fn erase_display(&mut self, mode: u16, selective: bool) {
         let fill = self.blank_cell();
         let cu = cur!(self);
+        let prot = self.erase_protected(selective);
         match mode {
             0 => {
-                self.erase_line(0);
+                self.erase_line(0, selective);
                 for y in cu.y + 1..self.rows {
-                    self.clear_row(y, fill);
+                    self.clear_row_prot(y, fill, prot);
                 }
             }
             1 => {
-                self.erase_line(1);
+                self.erase_line(1, selective);
                 for y in 0..cu.y {
-                    self.clear_row(y, fill);
+                    self.clear_row_prot(y, fill, prot);
                 }
             }
             2 => {
@@ -2889,7 +2949,7 @@ impl Term {
                     self.scroll_clear();
                 }
                 for y in 0..self.rows {
-                    self.clear_row(y, fill);
+                    self.clear_row_prot(y, fill, prot);
                 }
                 cur!(self).pending = false;
                 self.kitty_clear_screen();
@@ -3110,6 +3170,7 @@ impl Term {
                 c.pen = Style::default();
                 c.pen_id = 0;
                 c.cs = Charset::default();
+                c.protected = false;
             }
         }
     }
@@ -3150,6 +3211,7 @@ impl Term {
         d.pen_id = c.pen_id;
         d.link = 0;
         d.cs = c.cs;
+        d.protected = c.protected;
         self.full_ver += 1;
     }
 
@@ -3160,8 +3222,10 @@ impl Term {
         let was = self.alt;
         self.alt = true;
         let fill = self.blank_cell();
+        // An ED 2 on the alternate screen: ISO protection holds.
+        let prot = self.erase_protected(false);
         for y in 0..rows {
-            self.clear_row(y, fill);
+            self.clear_row_prot(y, fill, prot);
         }
         self.alt = was;
     }
@@ -3383,8 +3447,25 @@ impl Term {
             b'n' => cur!(self).cs.gl = 2,
             b'o' => cur!(self).cs.gl = 3,
             b'Z' => self.reply("\x1b[?62;22c"),
+            b'V' => self.set_protected(PROT_ISO),
+            b'W' => self.set_protected(PROT_OFF),
             _ => {}
         }
+    }
+
+    /// DECSCA and SPA/EPA (Ghostty's setProtectedMode).
+    fn set_protected(&mut self, mode: u8) {
+        let s = &mut self.scr[self.alt as usize];
+        s.cur.protected = mode != PROT_OFF;
+        if mode != PROT_OFF {
+            s.protected_mode = mode;
+        }
+    }
+
+    /// Whether an erase skips protected cells: ISO protection always counts,
+    /// DEC protection only for the selective (`?`) forms.
+    fn erase_protected(&self, selective: bool) -> bool {
+        selective || self.screen().protected_mode == PROT_ISO
     }
 
     pub fn full_reset(&mut self) {
@@ -3436,21 +3517,6 @@ impl Term {
         self.full_ver = keep.11 + 1;
         self.style_epoch = keep.12 + 1;
         self.activity = keep.13;
-    }
-
-    fn soft_reset(&mut self) {
-        self.modes &= !(MD_INSERT | MD_ORIGIN | MD_CURSOR_KEYS | MD_KEYPAD);
-        self.modes |= MD_WRAP | MD_CURSOR_VISIBLE;
-        self.top = 0;
-        self.bot = self.rows - 1;
-        self.left = 0;
-        self.right = self.cols - 1;
-        let c = &mut cur!(self);
-        c.pen = Style::default();
-        c.pen_id = 0;
-        c.cs = Charset::default();
-        c.pending = false;
-        self.scr[self.alt as usize].saved = None;
     }
 
     fn csi_dispatch(&mut self, f: u8) {
@@ -3506,8 +3572,20 @@ impl Term {
             }
             (0, 0, b'H') | (0, 0, b'f') => self.set_cursor(self.p(0, 1), self.p(1, 1)),
             (0, 0, b'I') => self.tab(self.p(0, 1)),
-            (0, 0, b'J') | (b'?', 0, b'J') => self.erase_display(self.praw(0)),
-            (0, 0, b'K') | (b'?', 0, b'K') => self.erase_line(self.praw(0)),
+            (0, 0, b'J') | (b'?', 0, b'J') => self.erase_display(self.praw(0), pm == b'?'),
+            (0, 0, b'K') | (b'?', 0, b'K') => self.erase_line(self.praw(0), pm == b'?'),
+            (0, b'"', b'q') => {
+                // DECSCA: 0 and 2 end protection, 1 starts DEC protection.
+                let n = self.np - usize::from(self.trail_sep);
+                let mode = match (n, self.praw(0)) {
+                    (0, _) | (1, 0) | (1, 2) => Some(PROT_OFF),
+                    (1, 1) => Some(PROT_DEC),
+                    _ => None,
+                };
+                if let Some(m) = mode {
+                    self.set_protected(m);
+                }
+            }
             (0, 0, b'L') => {
                 let (x, y) = (cur!(self).x, cur!(self).y);
                 // Ghostty ignores IL/DL with the cursor outside the margins.
@@ -3553,11 +3631,19 @@ impl Term {
                 let cu = cur!(self);
                 let fill = self.blank_cell();
                 let x = cu.x as usize;
-                let n = (self.p(0, 1) as usize).min(self.cols as usize - x);
+                let cols = self.cols as usize;
+                let mut n = (self.p(0, 1) as usize).min(cols - x);
+                // Ending on a wide char takes its tail too (Ghostty), so a
+                // protected wide char is never split.
+                if x + n < cols && self.arow_ro(cu.y).cell(x + n - 1).wide() == W_WIDE {
+                    n += 1;
+                }
                 self.split_cell_boundary(cu.y, x);
                 self.split_cell_boundary(cu.y, x + n);
                 self.unwrap_row(cu.y);
-                self.clear_cells(cu.y, x, x + n, fill);
+                // ECH honors only ISO protection.
+                let prot = self.erase_protected(false);
+                self.clear_cells_prot(cu.y, x, x + n, fill, prot);
                 cur!(self).pending = false;
             }
             (0, 0, b'Z') => self.back_tab(self.p(0, 1)),
@@ -3647,7 +3733,8 @@ impl Term {
                 };
                 self.reply(&format!("\x1b[?{m};{st}$y"));
             }
-            (0, b'!', b'p') => self.soft_reset(),
+            // DECSTR is not implemented by Ghostty: soft reset is ignored.
+            (0, b'!', b'p') => {}
             (0, b' ', b'q') => {
                 let v = self.praw(0);
                 let (style, blink) = match v {

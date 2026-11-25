@@ -2332,3 +2332,52 @@ fn kitty_placement_anchor_reflows_with_its_text() {
     let r = terminal.kitty_image_placements().unwrap()[0].render;
     assert_eq!((r.viewport_col, r.viewport_row), (14, 0));
 }
+
+fn first_row_after(input: &[u8]) -> String {
+    let mut terminal = Terminal::new(10, 2, 0).unwrap();
+    terminal.write(input);
+    terminal
+        .read_text_viewport((0, 0), (9, 0), false)
+        .unwrap()
+        .trim_end()
+        .to_string()
+}
+
+#[test]
+fn dec_protection_holds_only_against_selective_erase() {
+    // DECSCA 1 protects CD; DECSED and DECSEL skip it, ED and EL do not.
+    assert_eq!(first_row_after(b"AB\x1b[1\"qCD\x1b[0\"qEF\x1b[?2J"), "  CD");
+    assert_eq!(
+        first_row_after(b"AB\x1b[1\"qCD\x1b[0\"qEF\x1b[1;1H\x1b[?K"),
+        "  CD"
+    );
+    assert_eq!(first_row_after(b"AB\x1b[1\"qCD\x1b[0\"qEF\x1b[2J"), "");
+    // ECH ignores DEC protection.
+    assert_eq!(
+        first_row_after(b"AB\x1b[1\"qCD\x1b[0\"qEF\x1b[1;1H\x1b[6X"),
+        ""
+    );
+}
+
+#[test]
+fn iso_protection_holds_against_every_erase() {
+    // SPA/EPA protection is honored by ED, EL and ECH as well.
+    assert_eq!(first_row_after(b"AB\x1bVCD\x1bWEF\x1b[2J"), "  CD");
+    assert_eq!(first_row_after(b"AB\x1bVCD\x1bWEF\x1b[1;1H\x1b[K"), "  CD");
+    assert_eq!(first_row_after(b"AB\x1bVCD\x1bWEF\x1b[1;1H\x1b[6X"), "  CD");
+    // A protected wide char is never split by ECH.
+    assert_eq!(
+        first_row_after("\x1bV界\x1bW\x1b[1;1H\x1b[X".as_bytes()),
+        "界"
+    );
+}
+
+#[test]
+fn soft_reset_is_ignored_like_ghostty() {
+    // DECSTR keeps the charset and the saved cursor.
+    assert_eq!(first_row_after(b"\x1b(0\x1b[!pq"), "\u{2500}");
+    assert_eq!(
+        cursor_after(10, 3, b"\x1b[2;3H\x1b7\x1b[!p\x1b[H\x1b8"),
+        (2, 1)
+    );
+}
