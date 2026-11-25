@@ -44,11 +44,6 @@ goat-herdr is a fork of [herdr](https://github.com/herdrdev/herdr), the terminal
 
 Things upstream herdr supports that this build skipped or simplified.
 
-**Missing features**
-
-- [ ] **Kitty graphics animation.** Animation frames and controls (`a=f`, `a=a`, `a=c`) are ignored, and frame deletes (`d=f`) only delete whole images. Still images, placements, Unicode placeholders, and file media work.
-- [ ] **tmux control mode.** The DCS tmux protocol is not parsed.
-
 **Simplified behavior**
 
 - [ ] **Scrollback byte budget.** Rows are counted at their real size, so the same limit holds more lines than upstream. A floor of two "pages" of history is kept to match upstream's minimum.
@@ -57,7 +52,13 @@ Things upstream herdr supports that this build skipped or simplified.
 
 - [ ] **Windows.** Not built or tested. `track_row` (used by the Windows recent-output fallback) is a simplified stub, but `just windows-lint` (Windows-target clippy, no SDK needed) passes.
 - [ ] **Live agent detection smoke tests.** Claude Code and opencode pass (idle, working, and blocked). Codex, Gemini, and the other supported agents have not been tested with this engine.
-- [ ] **Docs build checks.** `versions.mjs check` and the Bun docs and integration-asset tests pass. `preview.mjs check` fails because the Chinese pages were removed from the `docs/preview` snapshot.
+
+**Later**
+
+Upstream features deferred for now:
+
+- [ ] **Kitty graphics animation.** Animation frames and controls (`a=f`, `a=a`, `a=c`) are ignored, and frame deletes (`d=f`) only delete whole images. Still images, placements, Unicode placeholders, and file media work.
+- [ ] **tmux control mode.** The DCS tmux protocol is not parsed.
 
 **Tests changed for this build**
 

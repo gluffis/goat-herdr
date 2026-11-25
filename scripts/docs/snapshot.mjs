@@ -35,6 +35,15 @@ export function gitTreesEqual(git, ref, left, right) {
   }
 }
 
+// goat-herdr removed the Simplified Chinese docs. Upstream snapshot sources
+// still contain them, so extraction and checks skip that locale.
+const removedLocaleRoots = ['src/content/docs/zh-cn/'];
+
+export function isRemovedLocalePath(relativePath) {
+  const normalized = relativePath.split('\\').join('/');
+  return removedLocaleRoots.some((root) => normalized.startsWith(root));
+}
+
 export function listGitEntries(git, ref, root) {
   const output = git(['ls-tree', '-r', '-z', ref, '--', root]);
   return output
@@ -56,6 +65,7 @@ export async function extractGitTree(git, ref, sourceRoot, destinationRoot) {
     assertOrdinaryFile(entry, ref);
     const relativePath = relative(sourceRoot, entry.path);
     assertRelativePath(relativePath, entry.path);
+    if (isRemovedLocalePath(relativePath)) continue;
     const destination = resolve(destinationRoot, relativePath);
     await mkdir(dirname(destination), { recursive: true });
     await writeFile(destination, git(['cat-file', 'blob', entry.object], { binary: true }));
@@ -71,6 +81,7 @@ export async function compareGitTree(git, ref, sourceRoot, snapshotRoot) {
     assertOrdinaryFile(entry, ref);
     const relativePath = relative(sourceRoot, entry.path);
     assertRelativePath(relativePath, entry.path);
+    if (isRemovedLocalePath(relativePath)) continue;
     expected.set(relativePath, entry);
   }
   const actualPaths = await listDocumentationPaths(snapshotRoot);
