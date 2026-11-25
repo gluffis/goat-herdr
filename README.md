@@ -56,9 +56,8 @@ Things upstream herdr supports that this build skipped or simplified.
 **Platform and tooling**
 
 - [ ] **Windows.** Not built or tested. `track_row` (used by the Windows recent-output fallback) is a simplified stub, but `just windows-lint` (Windows-target clippy, no SDK needed) passes.
-- [ ] **Performance comparison.** No benchmark against upstream herdr yet (`just bench-render-scale`, `just bench-release-smoke`).
-- [ ] **Live agent detection smoke tests.** Not yet run against real agents with this engine.
-- [ ] **Docs build checks.** `versions.mjs check` and the Bun docs tests have not been run (they need Node and Bun).
+- [ ] **Live agent detection smoke tests.** Claude Code and opencode pass (idle, working, and blocked). Codex, Gemini, and the other supported agents have not been tested with this engine.
+- [ ] **Docs build checks.** `versions.mjs check` and the Bun docs and integration-asset tests pass. `preview.mjs check` fails because the Chinese pages were removed from the `docs/preview` snapshot.
 
 **Tests changed for this build**
 
