@@ -10,12 +10,12 @@
 
 use crate::input::{MouseEventMode, MouseFormat};
 use crate::kitty;
+use crate::unicode::{self, Effect};
 use kitty_exec::{ScrollOp, KITTY_APC_MAX_DEFAULT};
 use std::collections::{HashMap, VecDeque};
-use unicode_segmentation::GraphemeCursor;
-use unicode_width::UnicodeWidthChar;
 
 mod kitty_exec;
+mod packed;
 
 pub(crate) const W_NARROW: u8 = 0;
 pub(crate) const W_WIDE: u8 = 1;
@@ -115,6 +115,9 @@ pub(crate) struct Row {
     pub ver: u64,
     pub flags: u8,
     pub gr: Option<Box<Graphemes>>,
+    /// A cold scrollback row's cells and graphemes, packed (`cells` and `gr`
+    /// are then empty). Only `Term::line` decodes it.
+    packed: Option<Box<[u8]>>,
 }
 
 impl Row {
@@ -124,10 +127,12 @@ impl Row {
             ver,
             flags: 0,
             gr: None,
+            packed: None,
         }
     }
     #[inline(always)]
     pub fn cell(&self, x: usize) -> Cell {
+        debug_assert!(self.packed.is_none(), "cell() on a packed row");
         match self.cells.get(x) {
             Some(c) => *c,
             None => BLANK,
@@ -207,6 +212,9 @@ impl Row {
     }
     /// Shrink to content: scrollback rows only keep cells up to the last non-default one.
     fn trim(&mut self) {
+        if self.packed.is_some() {
+            return;
+        }
         let mut n = self.cells.len();
         while n > 0 && self.cells[n - 1] == BLANK {
             n -= 1;
@@ -215,6 +223,10 @@ impl Row {
         self.cells.shrink_to_fit();
     }
     pub fn bytes(&self) -> usize {
+        if let Some(p) = &self.packed {
+            // Packing does not change what a row counts against the budget.
+            return packed::accounted(p);
+        }
         64 + self.cells.capacity() * 8
             + self
                 .gr
@@ -222,9 +234,110 @@ impl Row {
                 .map_or(0, |g| g.iter().map(|(_, c)| 24 + c.len() * 4).sum())
     }
     pub fn has_text(&self) -> bool {
+        debug_assert!(self.packed.is_none(), "has_text() on a packed row");
         self.cells.iter().any(|c| c.cp() != 0)
     }
+    fn is_packed(&self) -> bool {
+        self.packed.is_some()
+    }
+    /// Pack a trimmed row; empty rows stay as they are.
+    fn pack(&mut self) {
+        if self.packed.is_some() || (self.cells.is_empty() && self.gr.is_none()) {
+            return;
+        }
+        let accounted = self.bytes();
+        self.packed = Some(packed::pack(&self.cells, self.gr.as_deref(), accounted));
+        self.cells = Vec::new();
+        self.gr = None;
+    }
+    fn unpack(&mut self) {
+        if let Some(p) = self.packed.take() {
+            (self.cells, self.gr) = packed::unpack(&p);
+        }
+    }
+    /// Make this row a decoded copy of packed row `src`, reusing its buffers.
+    fn unpack_from(&mut self, src: &Row) {
+        let data = src.packed.as_deref().unwrap_or_default();
+        self.gr = packed::unpack_into(data, &mut self.cells);
+        self.ver = src.ver;
+        self.flags = src.flags;
+        self.packed = None;
+    }
+    /// A decoded copy of a packed row.
+    fn unpacked(&self) -> Row {
+        let (cells, gr) = self
+            .packed
+            .as_deref()
+            .map(packed::unpack)
+            .unwrap_or_default();
+        Row {
+            cells,
+            ver: self.ver,
+            flags: self.flags,
+            gr,
+            packed: None,
+        }
+    }
 }
+
+/// A row as readers see it: stored rows are borrowed, packed scrollback rows
+/// are decoded (through a small cache).
+pub(crate) enum LineRef<'a> {
+    Hot(&'a Row),
+    Cold(std::sync::Arc<Row>),
+}
+
+impl std::ops::Deref for LineRef<'_> {
+    type Target = Row;
+    fn deref(&self) -> &Row {
+        match self {
+            LineRef::Hot(r) => r,
+            LineRef::Cold(r) => r,
+        }
+    }
+}
+
+/// Recently decoded packed rows, keyed by their packed data's address and the
+/// row version. Cleared whenever packed data is freed, so an address is never
+/// reused while cached.
+#[derive(Default)]
+struct ColdCache {
+    slots: [Option<(usize, u64, std::sync::Arc<Row>)>; 8],
+    next: usize,
+}
+
+impl ColdCache {
+    fn get(&mut self, row: &Row) -> std::sync::Arc<Row> {
+        let key = row.packed.as_deref().map_or(0, |p| p.as_ptr() as usize);
+        for (k, v, r) in self.slots.iter().flatten() {
+            if *k == key && *v == row.ver {
+                return r.clone();
+            }
+        }
+        // Decode into the evicted entry's row when no reader still holds it,
+        // so a scan through history does not allocate per row.
+        let slot = &mut self.slots[self.next];
+        self.next = (self.next + 1) % 8;
+        if let Some((k, v, arc)) = slot {
+            if let Some(r) = std::sync::Arc::get_mut(arc) {
+                r.unpack_from(row);
+                *k = key;
+                *v = row.ver;
+                return arc.clone();
+            }
+        }
+        let r = std::sync::Arc::new(row.unpacked());
+        *slot = Some((key, row.ver, r.clone()));
+        r
+    }
+    fn clear(&mut self) {
+        *self = ColdCache::default();
+    }
+}
+
+/// The newest scrollback rows stay unpacked: they are the ones scrolled to
+/// most and edited (the row above the screen).
+const PACK_WARM_ROWS: usize = 256;
 
 // ------------------------------------------------------------ styles
 
@@ -360,417 +473,8 @@ pub(crate) fn cp_width(c: u32) -> u8 {
         }
         return 1;
     }
-    // Halfwidth (semi-)voiced marks are East Asian Halfwidth letters (width 1)
-    // in Ghostty's tables; unicode-width treats them as combining.
-    if c == 0xFF9E || c == 0xFF9F {
-        return 1;
-    }
-    // Regional indicators are wide even alone (Ghostty); unicode-width says 1.
-    if (0x1F1E6..=0x1F1FF).contains(&c) {
-        return 2;
-    }
-    if let Some(w) = width_override(c) {
-        return w;
-    }
-    match char::from_u32(c) {
-        Some(ch) => ch.width().unwrap_or(0).min(2) as u8,
-        None => 1,
-    }
+    unicode::props(c).width()
 }
-
-/// Bit per 64-code-point block holding any WIDTH_OVERRIDES entry, so the
-/// common case skips the table search.
-const WIDTH_OVERRIDE_BLOCKS: [u64; (WIDTH_OVERRIDES[WIDTH_OVERRIDES.len() - 1].1 >> 12) as usize
-    + 1] = {
-    let mut m = [0u64; (WIDTH_OVERRIDES[WIDTH_OVERRIDES.len() - 1].1 >> 12) as usize + 1];
-    let mut i = 0;
-    while i < WIDTH_OVERRIDES.len() {
-        let (a, b, _) = WIDTH_OVERRIDES[i];
-        let mut blk = a >> 6;
-        while blk <= b >> 6 {
-            m[(blk >> 6) as usize] |= 1 << (blk & 63);
-            blk += 1;
-        }
-        i += 1;
-    }
-    m
-};
-
-#[inline]
-fn width_override(c: u32) -> Option<u8> {
-    let blk = c >> 6;
-    let word = WIDTH_OVERRIDE_BLOCKS.get((blk >> 6) as usize)?;
-    if word & (1 << (blk & 63)) == 0 {
-        return None;
-    }
-    WIDTH_OVERRIDES
-        .binary_search_by(|&(a, b, _)| {
-            if c < a {
-                std::cmp::Ordering::Greater
-            } else if c > b {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .ok()
-        .map(|i| WIDTH_OVERRIDES[i].2)
-}
-
-/// Code points above U+02FF where Ghostty's width (uucode 0.2.0, Unicode 17.0:
-/// zero for controls, separators, default ignorables, Mn/Me and Hangul V/T
-/// except emoji modifiers and prepend; two for East Asian Wide/Fullwidth)
-/// differs from unicode-width. Generated by diffing both over every code point.
-const WIDTH_OVERRIDES: &[(u32, u32, u8)] = &[
-    (0x605, 0x605, 1),
-    (0x70F, 0x70F, 1),
-    (0x890, 0x891, 1),
-    (0x8E2, 0x8E2, 1),
-    (0x9BE, 0x9BE, 1),
-    (0x9D7, 0x9D7, 1),
-    (0xB3E, 0xB3E, 1),
-    (0xB57, 0xB57, 1),
-    (0xBBE, 0xBBE, 1),
-    (0xBD7, 0xBD7, 1),
-    (0xCC0, 0xCC0, 1),
-    (0xCC2, 0xCC2, 1),
-    (0xCC7, 0xCC8, 1),
-    (0xCCA, 0xCCB, 1),
-    (0xCD5, 0xCD6, 1),
-    (0xD3E, 0xD3E, 1),
-    (0xD4E, 0xD4E, 1),
-    (0xD57, 0xD57, 1),
-    (0xDCF, 0xDCF, 1),
-    (0xDDF, 0xDDF, 1),
-    (0x115F, 0x115F, 0),
-    (0x1715, 0x1715, 1),
-    (0x1734, 0x1734, 1),
-    (0x17A4, 0x17A4, 1),
-    (0x17D8, 0x17D8, 1),
-    (0x1B35, 0x1B35, 1),
-    (0x1B3B, 0x1B3B, 1),
-    (0x1B3D, 0x1B3D, 1),
-    (0x1B43, 0x1B44, 1),
-    (0x1BAA, 0x1BAA, 1),
-    (0x1BF2, 0x1BF3, 1),
-    (0x2028, 0x2029, 0),
-    (0x2D7F, 0x2D7F, 0),
-    (0x2E3A, 0x2E3B, 2),
-    (0x302E, 0x302F, 2),
-    (0xA8FA, 0xA8FA, 1),
-    (0xA953, 0xA953, 1),
-    (0xA9C0, 0xA9C0, 1),
-    (0x111C0, 0x111C0, 1),
-    (0x111C2, 0x111C3, 1),
-    (0x11235, 0x11235, 1),
-    (0x1133E, 0x1133E, 1),
-    (0x1134D, 0x1134D, 1),
-    (0x11357, 0x11357, 1),
-    (0x113B8, 0x113B8, 1),
-    (0x113C2, 0x113C2, 1),
-    (0x113C5, 0x113C5, 1),
-    (0x113C7, 0x113C9, 1),
-    (0x113CF, 0x113CF, 1),
-    (0x113D1, 0x113D1, 1),
-    (0x114B0, 0x114B0, 1),
-    (0x114BD, 0x114BD, 1),
-    (0x115AF, 0x115AF, 1),
-    (0x116B6, 0x116B6, 1),
-    (0x11930, 0x11930, 1),
-    (0x1193D, 0x1193D, 1),
-    (0x1193F, 0x1193F, 1),
-    (0x11941, 0x11941, 1),
-    (0x11A84, 0x11A89, 1),
-    (0x11D46, 0x11D46, 1),
-    (0x11F02, 0x11F02, 1),
-    (0x11F41, 0x11F41, 1),
-    (0x16D63, 0x16D63, 0),
-    (0x16D67, 0x16D6A, 0),
-    (0x16FF0, 0x16FF1, 2),
-    (0x1D165, 0x1D166, 1),
-    (0x1D16D, 0x1D172, 1),
-];
-
-/// Code points with an emoji variation sequence in Unicode 17.0
-/// emoji-variation-sequences.txt (Ghostty's `is_emoji_vs_base`).
-const EMOJI_VS_BASE: &[(u32, u32)] = &[
-    (0x23, 0x23),
-    (0x2A, 0x2A),
-    (0x30, 0x39),
-    (0xA9, 0xA9),
-    (0xAE, 0xAE),
-    (0x203C, 0x203C),
-    (0x2049, 0x2049),
-    (0x2122, 0x2122),
-    (0x2139, 0x2139),
-    (0x2194, 0x2199),
-    (0x21A9, 0x21AA),
-    (0x231A, 0x231B),
-    (0x2328, 0x2328),
-    (0x23CF, 0x23CF),
-    (0x23E9, 0x23F3),
-    (0x23F8, 0x23FA),
-    (0x24C2, 0x24C2),
-    (0x25AA, 0x25AB),
-    (0x25B6, 0x25B6),
-    (0x25C0, 0x25C0),
-    (0x25FB, 0x25FE),
-    (0x2600, 0x2604),
-    (0x260E, 0x260E),
-    (0x2611, 0x2611),
-    (0x2614, 0x2615),
-    (0x2618, 0x2618),
-    (0x261D, 0x261D),
-    (0x2620, 0x2620),
-    (0x2622, 0x2623),
-    (0x2626, 0x2626),
-    (0x262A, 0x262A),
-    (0x262E, 0x262F),
-    (0x2638, 0x263A),
-    (0x2640, 0x2640),
-    (0x2642, 0x2642),
-    (0x2648, 0x2653),
-    (0x265F, 0x2660),
-    (0x2663, 0x2663),
-    (0x2665, 0x2666),
-    (0x2668, 0x2668),
-    (0x267B, 0x267B),
-    (0x267E, 0x267F),
-    (0x2692, 0x2697),
-    (0x2699, 0x2699),
-    (0x269B, 0x269C),
-    (0x26A0, 0x26A1),
-    (0x26A7, 0x26A7),
-    (0x26AA, 0x26AB),
-    (0x26B0, 0x26B1),
-    (0x26BD, 0x26BE),
-    (0x26C4, 0x26C5),
-    (0x26C8, 0x26C8),
-    (0x26CE, 0x26CF),
-    (0x26D1, 0x26D1),
-    (0x26D3, 0x26D4),
-    (0x26E9, 0x26EA),
-    (0x26F0, 0x26F5),
-    (0x26F7, 0x26FA),
-    (0x26FD, 0x26FD),
-    (0x2702, 0x2702),
-    (0x2705, 0x2705),
-    (0x2708, 0x270D),
-    (0x270F, 0x270F),
-    (0x2712, 0x2712),
-    (0x2714, 0x2714),
-    (0x2716, 0x2716),
-    (0x271D, 0x271D),
-    (0x2721, 0x2721),
-    (0x2728, 0x2728),
-    (0x2733, 0x2734),
-    (0x2744, 0x2744),
-    (0x2747, 0x2747),
-    (0x274C, 0x274C),
-    (0x274E, 0x274E),
-    (0x2753, 0x2755),
-    (0x2757, 0x2757),
-    (0x2763, 0x2764),
-    (0x2795, 0x2797),
-    (0x27A1, 0x27A1),
-    (0x27B0, 0x27B0),
-    (0x27BF, 0x27BF),
-    (0x2934, 0x2935),
-    (0x2B05, 0x2B07),
-    (0x2B1B, 0x2B1C),
-    (0x2B50, 0x2B50),
-    (0x2B55, 0x2B55),
-    (0x3030, 0x3030),
-    (0x303D, 0x303D),
-    (0x3297, 0x3297),
-    (0x3299, 0x3299),
-    (0x1F004, 0x1F004),
-    (0x1F170, 0x1F171),
-    (0x1F17E, 0x1F17F),
-    (0x1F202, 0x1F202),
-    (0x1F21A, 0x1F21A),
-    (0x1F22F, 0x1F22F),
-    (0x1F237, 0x1F237),
-    (0x1F30D, 0x1F30F),
-    (0x1F315, 0x1F315),
-    (0x1F31C, 0x1F31C),
-    (0x1F321, 0x1F321),
-    (0x1F324, 0x1F32C),
-    (0x1F336, 0x1F336),
-    (0x1F378, 0x1F378),
-    (0x1F37D, 0x1F37D),
-    (0x1F393, 0x1F393),
-    (0x1F396, 0x1F397),
-    (0x1F399, 0x1F39B),
-    (0x1F39E, 0x1F39F),
-    (0x1F3A7, 0x1F3A7),
-    (0x1F3AC, 0x1F3AE),
-    (0x1F3C2, 0x1F3C2),
-    (0x1F3C4, 0x1F3C4),
-    (0x1F3C6, 0x1F3C6),
-    (0x1F3CA, 0x1F3CE),
-    (0x1F3D4, 0x1F3E0),
-    (0x1F3ED, 0x1F3ED),
-    (0x1F3F3, 0x1F3F3),
-    (0x1F3F5, 0x1F3F5),
-    (0x1F3F7, 0x1F3F7),
-    (0x1F408, 0x1F408),
-    (0x1F415, 0x1F415),
-    (0x1F41F, 0x1F41F),
-    (0x1F426, 0x1F426),
-    (0x1F43F, 0x1F43F),
-    (0x1F441, 0x1F442),
-    (0x1F446, 0x1F449),
-    (0x1F44D, 0x1F44E),
-    (0x1F453, 0x1F453),
-    (0x1F46A, 0x1F46A),
-    (0x1F47D, 0x1F47D),
-    (0x1F4A3, 0x1F4A3),
-    (0x1F4B0, 0x1F4B0),
-    (0x1F4B3, 0x1F4B3),
-    (0x1F4BB, 0x1F4BB),
-    (0x1F4BF, 0x1F4BF),
-    (0x1F4CB, 0x1F4CB),
-    (0x1F4DA, 0x1F4DA),
-    (0x1F4DF, 0x1F4DF),
-    (0x1F4E4, 0x1F4E6),
-    (0x1F4EA, 0x1F4ED),
-    (0x1F4F7, 0x1F4F7),
-    (0x1F4F9, 0x1F4FB),
-    (0x1F4FD, 0x1F4FD),
-    (0x1F508, 0x1F508),
-    (0x1F50D, 0x1F50D),
-    (0x1F512, 0x1F513),
-    (0x1F549, 0x1F54A),
-    (0x1F550, 0x1F567),
-    (0x1F56F, 0x1F570),
-    (0x1F573, 0x1F579),
-    (0x1F587, 0x1F587),
-    (0x1F58A, 0x1F58D),
-    (0x1F590, 0x1F590),
-    (0x1F5A5, 0x1F5A5),
-    (0x1F5A8, 0x1F5A8),
-    (0x1F5B1, 0x1F5B2),
-    (0x1F5BC, 0x1F5BC),
-    (0x1F5C2, 0x1F5C4),
-    (0x1F5D1, 0x1F5D3),
-    (0x1F5DC, 0x1F5DE),
-    (0x1F5E1, 0x1F5E1),
-    (0x1F5E3, 0x1F5E3),
-    (0x1F5E8, 0x1F5E8),
-    (0x1F5EF, 0x1F5EF),
-    (0x1F5F3, 0x1F5F3),
-    (0x1F5FA, 0x1F5FA),
-    (0x1F610, 0x1F610),
-    (0x1F687, 0x1F687),
-    (0x1F68D, 0x1F68D),
-    (0x1F691, 0x1F691),
-    (0x1F694, 0x1F694),
-    (0x1F698, 0x1F698),
-    (0x1F6AD, 0x1F6AD),
-    (0x1F6B2, 0x1F6B2),
-    (0x1F6B9, 0x1F6BA),
-    (0x1F6BC, 0x1F6BC),
-    (0x1F6CB, 0x1F6CB),
-    (0x1F6CD, 0x1F6CF),
-    (0x1F6E0, 0x1F6E5),
-    (0x1F6E9, 0x1F6E9),
-    (0x1F6F0, 0x1F6F0),
-    (0x1F6F3, 0x1F6F3),
-];
-
-fn in_ranges(table: &[(u32, u32)], c: u32) -> bool {
-    table
-        .binary_search_by(|&(a, b)| {
-            if c < a {
-                std::cmp::Ordering::Greater
-            } else if c > b {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
-}
-
-pub(crate) fn emoji_vs_base(c: u32) -> bool {
-    in_ranges(EMOJI_VS_BASE, c)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Effect {
-    Ignore,
-    NoChange,
-    Wide,
-    Narrow,
-}
-
-pub(crate) fn width_effect(prev: u32, cp: u32) -> Effect {
-    if cp == 0xFE0F || cp == 0xFE0E {
-        if !emoji_vs_base(prev) {
-            return Effect::Ignore;
-        }
-        return if cp == 0xFE0F {
-            Effect::Wide
-        } else {
-            Effect::Narrow
-        };
-    }
-    // Skin-tone modifiers are wide alone but zero-width inside a grapheme,
-    // so they never widen their base (Ghostty's width_zero_in_grapheme).
-    if (0x1F3FB..=0x1F3FF).contains(&cp) {
-        return Effect::NoChange;
-    }
-    if cp_width(cp) != 0 {
-        return Effect::Wide;
-    }
-    Effect::NoChange
-}
-
-/// Emoji_Modifier_Base ranges from Unicode 17.0 emoji-data.txt (the data
-/// Ghostty's uucode tables are built from).
-const EMOJI_MODIFIER_BASE: &[(u32, u32)] = &[
-    (0x261D, 0x261D),
-    (0x26F9, 0x26F9),
-    (0x270A, 0x270D),
-    (0x1F385, 0x1F385),
-    (0x1F3C2, 0x1F3C4),
-    (0x1F3C7, 0x1F3C7),
-    (0x1F3CA, 0x1F3CC),
-    (0x1F442, 0x1F443),
-    (0x1F446, 0x1F450),
-    (0x1F466, 0x1F478),
-    (0x1F47C, 0x1F47C),
-    (0x1F481, 0x1F483),
-    (0x1F485, 0x1F487),
-    (0x1F48F, 0x1F48F),
-    (0x1F491, 0x1F491),
-    (0x1F4AA, 0x1F4AA),
-    (0x1F574, 0x1F575),
-    (0x1F57A, 0x1F57A),
-    (0x1F590, 0x1F590),
-    (0x1F595, 0x1F596),
-    (0x1F645, 0x1F647),
-    (0x1F64B, 0x1F64F),
-    (0x1F6A3, 0x1F6A3),
-    (0x1F6B4, 0x1F6B6),
-    (0x1F6C0, 0x1F6C0),
-    (0x1F6CC, 0x1F6CC),
-    (0x1F90C, 0x1F90C),
-    (0x1F90F, 0x1F90F),
-    (0x1F918, 0x1F91F),
-    (0x1F926, 0x1F926),
-    (0x1F930, 0x1F939),
-    (0x1F93C, 0x1F93E),
-    (0x1F977, 0x1F977),
-    (0x1F9B5, 0x1F9B6),
-    (0x1F9B8, 0x1F9B9),
-    (0x1F9BB, 0x1F9BB),
-    (0x1F9CD, 0x1F9CF),
-    (0x1F9D1, 0x1F9DD),
-    (0x1FAC3, 0x1FAC5),
-    (0x1FAF0, 0x1FAF8),
-];
 
 /// The DECRQSS SGR report, in Ghostty's order and encoding
 /// (`Terminal.printAttributes`). The underline color is not reported.
@@ -831,234 +535,6 @@ fn sgr_report(st: &Style) -> String {
     }
     out.push('m');
     out
-}
-
-fn is_emoji_modifier_base(c: u32) -> bool {
-    in_ranges(EMOJI_MODIFIER_BASE, c)
-}
-
-/// Extended_Pictographic ranges from Unicode 17.0 emoji-data.txt.
-const EXTENDED_PICTOGRAPHIC: &[(u32, u32)] = &[
-    (0xA9, 0xA9),
-    (0xAE, 0xAE),
-    (0x203C, 0x203C),
-    (0x2049, 0x2049),
-    (0x2122, 0x2122),
-    (0x2139, 0x2139),
-    (0x2194, 0x2199),
-    (0x21A9, 0x21AA),
-    (0x231A, 0x231B),
-    (0x2328, 0x2328),
-    (0x23CF, 0x23CF),
-    (0x23E9, 0x23F3),
-    (0x23F8, 0x23FA),
-    (0x24C2, 0x24C2),
-    (0x25AA, 0x25AB),
-    (0x25B6, 0x25B6),
-    (0x25C0, 0x25C0),
-    (0x25FB, 0x25FE),
-    (0x2600, 0x2604),
-    (0x260E, 0x260E),
-    (0x2611, 0x2611),
-    (0x2614, 0x2615),
-    (0x2618, 0x2618),
-    (0x261D, 0x261D),
-    (0x2620, 0x2620),
-    (0x2622, 0x2623),
-    (0x2626, 0x2626),
-    (0x262A, 0x262A),
-    (0x262E, 0x262F),
-    (0x2638, 0x263A),
-    (0x2640, 0x2640),
-    (0x2642, 0x2642),
-    (0x2648, 0x2653),
-    (0x265F, 0x2660),
-    (0x2663, 0x2663),
-    (0x2665, 0x2666),
-    (0x2668, 0x2668),
-    (0x267B, 0x267B),
-    (0x267E, 0x267F),
-    (0x2692, 0x2697),
-    (0x2699, 0x2699),
-    (0x269B, 0x269C),
-    (0x26A0, 0x26A1),
-    (0x26A7, 0x26A7),
-    (0x26AA, 0x26AB),
-    (0x26B0, 0x26B1),
-    (0x26BD, 0x26BE),
-    (0x26C4, 0x26C5),
-    (0x26C8, 0x26C8),
-    (0x26CE, 0x26CF),
-    (0x26D1, 0x26D1),
-    (0x26D3, 0x26D4),
-    (0x26E9, 0x26EA),
-    (0x26F0, 0x26F5),
-    (0x26F7, 0x26FA),
-    (0x26FD, 0x26FD),
-    (0x2702, 0x2702),
-    (0x2705, 0x2705),
-    (0x2708, 0x270D),
-    (0x270F, 0x270F),
-    (0x2712, 0x2712),
-    (0x2714, 0x2714),
-    (0x2716, 0x2716),
-    (0x271D, 0x271D),
-    (0x2721, 0x2721),
-    (0x2728, 0x2728),
-    (0x2733, 0x2734),
-    (0x2744, 0x2744),
-    (0x2747, 0x2747),
-    (0x274C, 0x274C),
-    (0x274E, 0x274E),
-    (0x2753, 0x2755),
-    (0x2757, 0x2757),
-    (0x2763, 0x2764),
-    (0x2795, 0x2797),
-    (0x27A1, 0x27A1),
-    (0x27B0, 0x27B0),
-    (0x27BF, 0x27BF),
-    (0x2934, 0x2935),
-    (0x2B05, 0x2B07),
-    (0x2B1B, 0x2B1C),
-    (0x2B50, 0x2B50),
-    (0x2B55, 0x2B55),
-    (0x3030, 0x3030),
-    (0x303D, 0x303D),
-    (0x3297, 0x3297),
-    (0x3299, 0x3299),
-    (0x1F004, 0x1F004),
-    (0x1F02C, 0x1F02F),
-    (0x1F094, 0x1F09F),
-    (0x1F0AF, 0x1F0B0),
-    (0x1F0C0, 0x1F0C0),
-    (0x1F0CF, 0x1F0D0),
-    (0x1F0F6, 0x1F0FF),
-    (0x1F170, 0x1F171),
-    (0x1F17E, 0x1F17F),
-    (0x1F18E, 0x1F18E),
-    (0x1F191, 0x1F19A),
-    (0x1F1AE, 0x1F1E5),
-    (0x1F201, 0x1F20F),
-    (0x1F21A, 0x1F21A),
-    (0x1F22F, 0x1F22F),
-    (0x1F232, 0x1F23A),
-    (0x1F23C, 0x1F23F),
-    (0x1F249, 0x1F25F),
-    (0x1F266, 0x1F321),
-    (0x1F324, 0x1F393),
-    (0x1F396, 0x1F397),
-    (0x1F399, 0x1F39B),
-    (0x1F39E, 0x1F3F0),
-    (0x1F3F3, 0x1F3F5),
-    (0x1F3F7, 0x1F3FA),
-    (0x1F400, 0x1F4FD),
-    (0x1F4FF, 0x1F53D),
-    (0x1F549, 0x1F54E),
-    (0x1F550, 0x1F567),
-    (0x1F56F, 0x1F570),
-    (0x1F573, 0x1F57A),
-    (0x1F587, 0x1F587),
-    (0x1F58A, 0x1F58D),
-    (0x1F590, 0x1F590),
-    (0x1F595, 0x1F596),
-    (0x1F5A4, 0x1F5A5),
-    (0x1F5A8, 0x1F5A8),
-    (0x1F5B1, 0x1F5B2),
-    (0x1F5BC, 0x1F5BC),
-    (0x1F5C2, 0x1F5C4),
-    (0x1F5D1, 0x1F5D3),
-    (0x1F5DC, 0x1F5DE),
-    (0x1F5E1, 0x1F5E1),
-    (0x1F5E3, 0x1F5E3),
-    (0x1F5E8, 0x1F5E8),
-    (0x1F5EF, 0x1F5EF),
-    (0x1F5F3, 0x1F5F3),
-    (0x1F5FA, 0x1F64F),
-    (0x1F680, 0x1F6C5),
-    (0x1F6CB, 0x1F6D2),
-    (0x1F6D5, 0x1F6E5),
-    (0x1F6E9, 0x1F6E9),
-    (0x1F6EB, 0x1F6F0),
-    (0x1F6F3, 0x1F6FF),
-    (0x1F7DA, 0x1F7FF),
-    (0x1F80C, 0x1F80F),
-    (0x1F848, 0x1F84F),
-    (0x1F85A, 0x1F85F),
-    (0x1F888, 0x1F88F),
-    (0x1F8AE, 0x1F8AF),
-    (0x1F8BC, 0x1F8BF),
-    (0x1F8C2, 0x1F8CF),
-    (0x1F8D9, 0x1F8FF),
-    (0x1F90C, 0x1F93A),
-    (0x1F93C, 0x1F945),
-    (0x1F947, 0x1F9FF),
-    (0x1FA58, 0x1FA5F),
-    (0x1FA6E, 0x1FAFF),
-    (0x1FC00, 0x1FFFD),
-];
-
-/// Ghostty's `grapheme_break == .extended_pictographic`: uucode gives
-/// modifier bases their own break class, so they are excluded.
-fn is_plain_extended_pictographic(c: u32) -> bool {
-    in_ranges(EXTENDED_PICTOGRAPHIC, c) && !is_emoji_modifier_base(c)
-}
-
-/// True if a grapheme boundary exists between the cluster `prev` and `c`.
-///
-/// UAX #29 with Ghostty's (uucode's) UTS #51 tailoring: a skin-tone modifier
-/// only joins when the code point right before it is an Emoji_Modifier_Base.
-pub(crate) fn is_break(scratch: &mut String, prev: &[u32], c: u32) -> bool {
-    if (0x1F3FB..=0x1F3FF).contains(&c) && !prev.last().is_some_and(|&p| is_emoji_modifier_base(p))
-    {
-        return true;
-    }
-    scratch.clear();
-    for &p in prev {
-        scratch.push(char::from_u32(p).unwrap_or('\u{FFFD}'));
-    }
-    let at = scratch.len();
-    scratch.push(char::from_u32(c).unwrap_or('\u{FFFD}'));
-    let mut cur = GraphemeCursor::new(at, scratch.len(), true);
-    cur.is_boundary(scratch, 0).unwrap_or(true)
-}
-
-pub(crate) fn grapheme_width(cps: &[u32]) -> (usize, u8) {
-    if cps.is_empty() {
-        return (0, 0);
-    }
-    if cps[0] > 0x10FFFF {
-        return (1, 1);
-    }
-    let mut scratch = String::new();
-    let mut width = cp_width(cps[0]);
-    let mut prev = cps[0];
-    let mut len = 1;
-    let mut kept: Vec<u32> = vec![cps[0]];
-    while len < cps.len() {
-        let cp = cps[len];
-        if cp > 0x10FFFF || is_break(&mut scratch, &kept, cp) {
-            break;
-        }
-        match width_effect(prev, cp) {
-            Effect::Ignore => {}
-            Effect::NoChange => {
-                prev = cp;
-                kept.push(cp);
-            }
-            Effect::Wide => {
-                width = 2;
-                prev = cp;
-                kept.push(cp);
-            }
-            Effect::Narrow => {
-                width = 1;
-                prev = cp;
-                kept.push(cp);
-            }
-        }
-        len += 1;
-    }
-    (len, width)
 }
 
 // ------------------------------------------------------------ modes
@@ -1263,6 +739,12 @@ pub(crate) struct Term {
     pub max_bytes: usize,
     pub hist_bytes: usize,
     pub compacted: usize,
+    /// History rows [0, packed) are packed (or empty).
+    packed: usize,
+    cold: std::cell::RefCell<ColdCache>,
+    /// Tests compare packed scrollback against a terminal that never packs.
+    #[cfg(test)]
+    pub(crate) no_pack: bool,
     pub ver: u64,
     pub full_ver: u64,
     pub style_epoch: u64,
@@ -1297,7 +779,6 @@ pub(crate) struct Term {
     pub color_scheme: Option<u8>, // 1 dark 2 light
     pub activity: u64,
     prev_char: u32,
-    scratch: String,
     // parser
     st: St,
     params: [u16; 32],
@@ -1360,6 +841,10 @@ impl Term {
             max_bytes,
             hist_bytes: 0,
             compacted: 0,
+            packed: 0,
+            cold: Default::default(),
+            #[cfg(test)]
+            no_pack: false,
             ver,
             full_ver: 1,
             style_epoch: 1,
@@ -1387,7 +872,6 @@ impl Term {
             color_scheme: None,
             activity: 0,
             prev_char: 0,
-            scratch: String::new(),
             st: St::Ground,
             params: [0; 32],
             np: 0,
@@ -1431,9 +915,37 @@ impl Term {
             Some(t) => t.min(b),
         }
     }
+    /// Row `abs` of the active screen, decoded if it is packed.
     #[inline]
-    pub fn line(&self, abs: usize) -> Option<&Row> {
+    pub fn line(&self, abs: usize) -> Option<LineRef<'_>> {
+        let r = self.screen().lines.get(abs)?;
+        Some(if r.is_packed() {
+            LineRef::Cold(self.cold.borrow_mut().get(r))
+        } else {
+            LineRef::Hot(r)
+        })
+    }
+    /// Row `abs` as stored: only its version and flags are meaningful when it
+    /// is packed.
+    #[inline]
+    pub fn raw_line(&self, abs: usize) -> Option<&Row> {
         self.screen().lines.get(abs)
+    }
+    #[cfg(test)]
+    pub(crate) fn packed_rows(&self) -> usize {
+        self.scr[0].lines.iter().filter(|r| r.is_packed()).count()
+    }
+    /// Unpack all packed scrollback, before work that rewrites every row.
+    fn unpack_history(&mut self) {
+        if self.packed == 0 {
+            return;
+        }
+        let n = self.packed.min(self.scr[0].lines.len());
+        for r in self.scr[0].lines.iter_mut().take(n) {
+            r.unpack();
+        }
+        self.packed = 0;
+        self.cold.get_mut().clear();
     }
     #[inline]
     pub fn mode(&self, m: u64) -> bool {
@@ -1498,6 +1010,7 @@ impl Term {
     }
 
     fn gc_styles(&mut self) {
+        self.unpack_history();
         let mut used = vec![false; self.styles.items.len()];
         used[0] = true;
         for s in &self.scr {
@@ -1535,6 +1048,7 @@ impl Term {
     }
 
     fn gc_links(&mut self) {
+        self.unpack_history();
         let mut used = vec![false; self.links.items.len()];
         for s in &self.scr {
             for r in &s.lines {
@@ -2062,7 +1576,9 @@ impl Term {
             }
             // Without grapheme clustering a variation selector only attaches
             // to an Extended_Pictographic base (Ghostty).
-            if (c == 0xFE0F || c == 0xFE0E) && !is_plain_extended_pictographic(prev.cp()) {
+            if (c == 0xFE0F || c == 0xFE0E)
+                && unicode::props(prev.cp()).grapheme_break() != unicode::EXTENDED_PICTOGRAPHIC
+            {
                 return;
             }
             self.arow(cu.y).push_gr(px as usize, c);
@@ -2147,15 +1663,12 @@ impl Term {
             &big
         };
         let last = *slice.last().unwrap_or(&0);
-        let mut scratch = std::mem::take(&mut self.scratch);
-        let brk = is_break(&mut scratch, slice, c);
-        self.scratch = scratch;
-        if brk {
+        if unicode::breaks_after(slice, c) {
             return false;
         }
         let y = cu.y;
         let (mut gy, mut gx) = (y, px);
-        match width_effect(last, c) {
+        match unicode::width_effect(last, c) {
             Effect::Ignore => return true,
             Effect::Wide => {
                 if prev.wide() != W_WIDE {
@@ -2497,11 +2010,18 @@ impl Term {
         let v = self.ver;
         // std_capacity (215x215) grid bytes over the bytes of one row.
         let cap = (371_520 / (8 + 8 * cols)).max(self.rows as usize);
-        let s = &mut self.scr[self.alt as usize];
+        let alt = self.alt;
+        let s = &mut self.scr[alt as usize];
         s.lines.push_back(Row::new(cols, BLANK, v));
         while s.lines.len() > cap {
-            s.lines.pop_front();
+            let dropped = s.lines.pop_front();
             s.rows_dropped(1, false);
+            if !alt {
+                self.packed = self.packed.saturating_sub(1);
+                if dropped.is_some_and(|r| r.is_packed()) {
+                    self.cold.get_mut().clear();
+                }
+            }
         }
     }
 
@@ -2512,6 +2032,7 @@ impl Term {
         self.ver += 1;
         let v = self.ver;
         let recycle = |mut r: Row| -> Row {
+            r.packed = None;
             r.cells.clear();
             r.cells.resize(cols, fill);
             r.flags = 0;
@@ -2539,6 +2060,10 @@ impl Term {
             s.rows_dropped(1, false);
             self.hist_bytes = self.hist_bytes.saturating_sub(r.bytes());
             self.compacted = self.compacted.saturating_sub(1);
+            if r.is_packed() {
+                self.cold.get_mut().clear();
+            }
+            self.packed = self.packed.saturating_sub(1);
             if let Some(vp) = &mut self.viewport {
                 *vp = vp.saturating_sub(1);
             }
@@ -2561,14 +2086,26 @@ impl Term {
         let base = s.lines.len() - rows;
         let start = self.compacted.min(base);
         let end = (start + budget).min(base);
+        let mut left = budget;
         for i in start..end {
             let r = &mut s.lines[i];
             let before = r.bytes();
             r.trim();
             self.hist_bytes = self.hist_bytes.saturating_sub(before - r.bytes());
+            left -= 1;
         }
         self.compacted = end;
-        end >= base
+        // Then pack trimmed rows that have left the warm tail.
+        let pack_end = end.min(base.saturating_sub(PACK_WARM_ROWS));
+        #[cfg(test)]
+        let pack_end = if self.no_pack { self.packed } else { pack_end };
+        let pack_start = self.packed.min(pack_end);
+        let pack_stop = (pack_start + left).min(pack_end);
+        for r in s.lines.range_mut(pack_start..pack_stop) {
+            r.pack();
+        }
+        self.packed = self.packed.max(pack_stop);
+        end >= base && self.packed >= pack_end
     }
 
     /// Delete n lines at active row y within the scroll region. With
@@ -2985,6 +2522,8 @@ impl Term {
                 s.rows_dropped(n, true);
                 self.hist_bytes = 0;
                 self.compacted = 0;
+                self.packed = 0;
+                self.cold.get_mut().clear();
                 self.viewport = None;
                 self.full_ver += 1;
             }
@@ -4333,6 +3872,9 @@ impl Term {
             if i < hist {
                 // History rows stay trimmed; keep the byte count in step.
                 self.hist_bytes = self.hist_bytes.saturating_sub(r.bytes());
+                if r.packed.take().is_some() {
+                    self.cold.get_mut().clear();
+                }
                 r.cells.clear();
                 r.gr = None;
                 self.hist_bytes += r.bytes();
@@ -4352,6 +3894,8 @@ impl Term {
         if cols == self.cols && rows == self.rows {
             return;
         }
+        // Reflow rewrites every row; idle compaction packs them again.
+        self.unpack_history();
         let old_cols = self.cols;
         let old_rows = self.rows;
         let reflow = self.mode(MD_WRAP);
@@ -4476,6 +4020,8 @@ impl Term {
         s.rows_dropped(hist, true);
         self.hist_bytes = 0;
         self.compacted = 0;
+        self.packed = 0;
+        self.cold.get_mut().clear();
         if first > 0 {
             let s = &mut self.scr[0];
             s.lines.drain(..first as usize);
@@ -5111,6 +4657,7 @@ fn reflow_lines(
             ver: 0,
             flags: lflags,
             gr: None,
+            packed: None,
         };
         let mut k = 0;
         let mut first_row = true;
@@ -5127,6 +4674,7 @@ fn reflow_lines(
                         ver: 0,
                         flags: 0,
                         gr: None,
+                        packed: None,
                     },
                 );
                 r.ver = *ver;

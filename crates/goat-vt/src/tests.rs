@@ -2501,3 +2501,172 @@ fn osc_strings_drop_c0_controls() {
         vec!["\x1b]4;3;rgb:ffff/0000/0000\x1b\\".to_string()]
     );
 }
+
+/// Mixed scrollback content: styles, hyperlinks, wide chars at the edge,
+/// graphemes, protected cells, tabs, soft wraps, blank lines and prompts.
+fn varied_output(lines: usize, seed: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    for i in 0..lines as u32 {
+        let k = i.wrapping_mul(2654435761).wrapping_add(seed) >> 7;
+        let line = match k % 9 {
+            0 => format!("\x1b[3{}m{i} plain \x1b[1;4mbold\x1b[0m tail", k % 8),
+            1 => format!(
+                "\x1b]8;id=x{};https://e.example/{i}\x1b\\link {i}\x1b]8;;\x1b\\ after",
+                k % 5
+            ),
+            2 => format!("wide 漢字🇸🇪 e\u{301} 👨\u{200d}👩\u{200d}👧 👍🏽 ❤\u{fe0f} {i}"),
+            3 => format!("{}漢", "x".repeat(19 + (k as usize % 3))),
+            4 => String::new(),
+            5 => format!("\x1b]133;A\x1b\\$ cmd {i}\x1b]133;B\x1b\\ arg\x1b]133;C\x1b\\"),
+            6 => format!("{} wraps {i}", "long ".repeat(9)),
+            7 => format!(
+                "a\tb\tc \x1b[1\"qprot\x1b[0\"q \x1b[48;5;{}mbg\x1b[49m",
+                k % 256
+            ),
+            _ => format!(
+                "\x1b[38;2;{};2;3m{i}\x1b[m \u{0915}\u{094d}\u{0937}",
+                k % 256
+            ),
+        };
+        out.extend_from_slice(line.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    out
+}
+
+fn full_snapshot(t: &mut Terminal) -> String {
+    use std::fmt::Write as _;
+    let total = t.total_rows().unwrap();
+    let cols = t.cols().unwrap();
+    let mut s = format!(
+        "total={total} history={} {:?}\n",
+        t.scrollback_rows().unwrap(),
+        t.scrollbar().unwrap()
+    );
+    let last = (cols - 1, total as u32 - 1);
+    let _ = writeln!(s, "{:?}", t.screen_text_rows().unwrap());
+    let _ = writeln!(
+        s,
+        "{}",
+        t.read_ansi_screen((0, 0), last, false, false).unwrap()
+    );
+    let _ = writeln!(
+        s,
+        "{}",
+        t.read_ansi_screen((0, 0), last, false, true).unwrap()
+    );
+    let _ = writeln!(s, "{}", t.read_text_screen((0, 0), last, false).unwrap());
+    let rows = t.rows().unwrap();
+    for top in [0, total / 3, total / 2] {
+        t.scroll_viewport_row(top);
+        let mut rs = RenderState::new().unwrap();
+        rs.update(t).unwrap();
+        let _ = writeln!(
+            s,
+            "top={top} {}",
+            t.read_ansi_viewport((0, 0), (cols - 1, u32::from(rows) - 1), false)
+                .unwrap()
+        );
+        for y in 0..u32::from(rows) {
+            for x in 0..cols {
+                if let Some(uri) = t.viewport_hyperlink_uri(x, y).unwrap() {
+                    let _ = write!(s, "({x},{y})={uri} ");
+                }
+            }
+        }
+    }
+    t.scroll_viewport_bottom();
+    s
+}
+
+#[test]
+fn packed_scrollback_reads_like_unpacked_scrollback() {
+    let mut packed = Terminal::new(24, 6, 400_000).unwrap();
+    let mut plain = Terminal::new(24, 6, 400_000).unwrap();
+    plain.t.no_pack = true;
+    let step = |data: &[u8], packed: &mut Terminal, plain: &mut Terminal| {
+        packed.write(data);
+        plain.write(data);
+        while packed.compress_incremental().unwrap() == TerminalCompressionResult::Pending {}
+        while plain.compress_incremental().unwrap() == TerminalCompressionResult::Pending {}
+        assert_eq!(plain.t.packed_rows(), 0);
+        assert_eq!(packed.t.hist_bytes, plain.t.hist_bytes);
+        assert_eq!(full_snapshot(packed), full_snapshot(plain));
+    };
+    step(&varied_output(1500, 1), &mut packed, &mut plain);
+    assert!(packed.t.packed_rows() > 1000, "{}", packed.t.packed_rows());
+    // Eviction at the byte budget drops packed rows from the front.
+    step(&varied_output(3000, 2), &mut packed, &mut plain);
+    assert!(packed.t.packed_rows() > 1000);
+    // A resize unpacks and reflows; compaction packs again.
+    packed.resize(17, 5, 8, 16).unwrap();
+    plain.resize(17, 5, 8, 16).unwrap();
+    step(&varied_output(700, 3), &mut packed, &mut plain);
+    packed.resize(31, 7, 8, 16).unwrap();
+    plain.resize(31, 7, 8, 16).unwrap();
+    step(b"\x1b]133;A\x1b\\prompt", &mut packed, &mut plain);
+    // ED 3 drops everything.
+    step(b"\x1b[3J", &mut packed, &mut plain);
+    assert_eq!(packed.t.packed_rows(), 0);
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn bench_packed_scrollback_memory() {
+    use std::fmt::Write as _;
+    // A build log, then mixed TUI-ish output, into a 10 MB budget.
+    let mut log = Vec::new();
+    for i in 0..60_000u32 {
+        log.extend_from_slice(
+            format!(
+                "\x1b[32m[{:>5}]\x1b[0m Compiling crate-{} v0.{}.{} (/home/user/src/project/crates/c{})\r\n",
+                i,
+                i % 97,
+                i % 13,
+                i % 7,
+                i % 31
+            )
+            .as_bytes(),
+        );
+    }
+    for (name, data) in [("build log", log), ("mixed", varied_output(60_000, 9))] {
+        for no_pack in [true, false] {
+            let (t, bytes) = crate::test_allocations::net_bytes(|| {
+                let mut t = Terminal::new(120, 40, 10_000_000).unwrap();
+                t.t.no_pack = no_pack;
+                t.write(&data);
+                while t.compress_incremental().unwrap() == TerminalCompressionResult::Pending {}
+                t
+            });
+            let rows = t.scrollback_rows().unwrap();
+            let hist_bytes = t.t.hist_bytes;
+            let mut timing = String::new();
+            let total = t.total_rows().unwrap() as u32;
+            let mut best = std::time::Duration::MAX;
+            let mut kib = 0;
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                let text = t
+                    .read_ansi_screen((0, 0), (119, total - 1), false, false)
+                    .unwrap();
+                best = best.min(start.elapsed());
+                kib = text.len() / 1024;
+            }
+            let _ = write!(timing, "; full ansi read {best:?} ({kib} KiB)");
+            let mut t = t;
+            let start = std::time::Instant::now();
+            t.resize(100, 40, 8, 16).unwrap();
+            let first = start.elapsed();
+            let start = std::time::Instant::now();
+            t.resize(120, 40, 8, 16).unwrap();
+            let _ = write!(timing, "; resize {first:?} then {:?}", start.elapsed());
+            eprintln!(
+                "{name:9} {}: {rows} history rows, {} accounted bytes, heap {:.2} MiB ({:.0} B/row){timing}",
+                if no_pack { "trimmed" } else { "packed " },
+                hist_bytes,
+                bytes as f64 / 1048576.0,
+                bytes as f64 / rows as f64
+            );
+        }
+    }
+}

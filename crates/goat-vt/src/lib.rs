@@ -15,6 +15,8 @@ mod input;
 mod kitty;
 mod term;
 mod terminfo;
+mod unicode;
+mod unicode_tables;
 mod x11_colors;
 
 #[cfg(target_os = "linux")]
@@ -347,7 +349,7 @@ pub fn unicode_codepoint_width(codepoint: u32) -> u8 {
 }
 
 pub fn unicode_grapheme_width(codepoints: &[u32]) -> (usize, u8) {
-    term::grapheme_width(codepoints)
+    unicode::grapheme_width(codepoints)
 }
 
 pub fn encode_focus(event: FocusEvent) -> Result<Vec<u8>, Error> {
@@ -616,7 +618,7 @@ impl Terminal {
         let c = row.cell(x as usize);
         Ok((
             CellWide::from_raw(c.wide()),
-            cell_graphemes(row, x as usize),
+            cell_graphemes(&row, x as usize),
         ))
     }
 
@@ -661,7 +663,8 @@ impl Terminal {
         let cols = self.t.cols as usize;
         let mut rows = Vec::with_capacity(end - start);
         for y in start..end {
-            let Some(r) = self.t.line(y) else { break };
+            let Some(line) = self.t.line(y) else { break };
+            let r: &term::Row = &line;
             let mut cells = Vec::with_capacity(cols);
             for x in 0..cols {
                 cells.push(ScreenTextCell {
@@ -710,7 +713,7 @@ impl Terminal {
         if let Some(uri) = self.link_at(x as usize, abs) {
             return Ok(Some((LinkTarget::Uri(uri), None, (x, abs))));
         }
-        let graphemes = cell_graphemes(row, x as usize);
+        let graphemes = cell_graphemes(&row, x as usize);
         if graphemes
             .first()
             .copied()
@@ -786,7 +789,7 @@ impl Terminal {
             if matches!(c.wide(), W_HEAD | W_TAIL) {
                 return 0;
             }
-            cell_graphemes(r, cx)
+            cell_graphemes(&r, cx)
                 .into_iter()
                 .filter_map(char::from_u32)
                 .map(char::len_utf8)
@@ -810,7 +813,8 @@ impl Terminal {
         let mut regions: Vec<LinkRegion> = Vec::new();
         for row in start_row..=end_row {
             let abs = top + row as usize;
-            let Some(r) = self.t.line(abs) else { break };
+            let Some(line) = self.t.line(abs) else { break };
+            let r: &term::Row = &line;
             let left = if row == start_row { start_col } else { 0 };
             let right = if row == end_row { end_col } else { cols - 1 };
             for col in left..=right {
@@ -1123,8 +1127,15 @@ impl RenderState {
         let top = t.viewport_top();
         let mut any = false;
         for (y, rr) in self.data.iter_mut().enumerate() {
-            let Some(row) = t.line(top + y) else { continue };
-            if redraw || rr.ver != row.ver {
+            // The version check needs no decoding of packed scrollback rows.
+            let Some(stored) = t.raw_line(top + y) else {
+                continue;
+            };
+            if redraw || rr.ver != stored.ver {
+                let Some(line) = t.line(top + y) else {
+                    continue;
+                };
+                let row: &term::Row = &line;
                 rr.cells.clear();
                 let n = row.cells.len().min(cols);
                 rr.cells.extend_from_slice(&row.cells[..n]);

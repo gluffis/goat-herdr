@@ -51,8 +51,6 @@ Things upstream herdr supports that this build skipped or simplified.
 
 **Simplified behavior**
 
-- [ ] **Unicode tables.** Character widths and grapheme breaks come from the `unicode-width` and `unicode-segmentation` crates instead of Ghostty's generated tables, with a few overrides (halfwidth voiced marks). Rare emoji and variation-selector cases may measure differently.
-- [ ] **Scrollback compression.** Ghostty compresses cold scrollback pages; this build only trims rows to their content. Real block compression would cut memory further.
 - [ ] **Scrollback byte budget.** Rows are counted at their real size, so the same limit holds more lines than upstream. A floor of two "pages" of history is kept to match upstream's minimum.
 
 **Platform and tooling**

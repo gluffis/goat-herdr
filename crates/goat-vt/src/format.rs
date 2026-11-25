@@ -115,7 +115,8 @@ pub(crate) fn format(t: &Term, sel: Sel, vt: bool, unwrap: bool, trim: bool) -> 
     let mut style = Style::default();
     let mut style_id: u16 = 0;
     for y in sy..=ey {
-        let Some(row) = t.line(y) else { break };
+        let Some(line) = t.line(y) else { break };
+        let row: &Row = &line;
         let row_end = if rect || y == ey { ex + 1 } else { cols };
         let row_start = if sx > 0 && (rect || y == sy) {
             match row.cell(sx).wide() {
