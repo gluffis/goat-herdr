@@ -59,13 +59,13 @@ case "$last" in
         esac
         if [ "$TEST_MODE" = offline ]; then echo 'test remote connection failed' >&2; exit 255; fi
         printf 'login banner\n'
-        PATH="$TEST_ROOT/remote bin:/usr/bin:/bin" exec /bin/sh -c "$last" ;;
+        PATH="$TEST_ROOT/remote bin:$TEST_ROOT/remote tools" exec /bin/sh -c "$last" ;;
     '/bin/sh -s')
         script=$(cat)
         printf 'login banner\n'
         case "$script" in
             *'uname -s'*) printf 'herdr-remote-output-ready:1\n'; uname -s; uname -m ;;
-            *) PATH="$TEST_ROOT/remote bin:/usr/bin:/bin" exec /bin/sh -c "$script" ;;
+            *) PATH="$TEST_ROOT/remote bin:$TEST_ROOT/remote tools" exec /bin/sh -c "$script" ;;
         esac ;;
     *) echo "unexpected command: $last" >&2; exit 2 ;;
 esac
@@ -102,6 +102,19 @@ impl Harness {
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat-herdr"), root.join("remote herdr"))
             .unwrap();
         fs::create_dir_all(root.join("remote bin")).unwrap();
+        // The fake remote's system tools, without any goat-herdr installed
+        // on this host.
+        let tools = root.join("remote tools");
+        fs::create_dir_all(&tools).unwrap();
+        for dir in ["/bin", "/usr/bin"] {
+            for entry in fs::read_dir(dir).unwrap().flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with("goat-herdr") {
+                    continue;
+                }
+                let _ = std::os::unix::fs::symlink(entry.path(), tools.join(&name));
+            }
+        }
         let remote_wrapper = root.join("remote bin/goat-herdr");
         fs::write(
             &remote_wrapper,
@@ -163,7 +176,10 @@ exec "$TEST_REMOTE_HERDR" "$@"
             .env("HERDR_SESSION", "wrong-inherited-session")
             .env("HERDR_PANE_ID", "wrong-local-pane")
             .env_remove("HERDR_CONFIG_PATH")
-            .env_remove("HERDR_REMOTE_BINARY");
+            .env_remove("HERDR_REMOTE_BINARY")
+            // The fake remote is this host: never discover an installed
+            // goat-herdr in its system directories.
+            .env("HERDR_TEST_REMOTE_SYSTEM_BIN_DIRS", "");
         command
     }
 

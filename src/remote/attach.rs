@@ -1935,14 +1935,35 @@ fi
     // goat-herdr is installed from its .deb (/usr/bin) or by hand; the
     // Homebrew, mise, and Nix locations only ever hold upstream herdr.
     let _ = platform;
-    script.push_str(
-        r#"emit "/usr/bin/goat-herdr"
-emit "/usr/local/bin/goat-herdr"
-"#,
-    );
+    for dir in remote_system_bin_dirs() {
+        script.push_str("emit ");
+        script.push_str(&shell_quote(&format!("{dir}/goat-herdr")));
+        script.push('\n');
+    }
 
     script
 }
+
+const REMOTE_SYSTEM_BIN_DIRS: [&str; 2] = ["/usr/bin", "/usr/local/bin"];
+
+/// System directories the remote binary search checks. Debug builds let
+/// tests that fake the remote host on the local machine replace them, so a
+/// goat-herdr installed on the test host is not discovered.
+fn remote_system_bin_dirs() -> Vec<String> {
+    #[cfg(debug_assertions)]
+    if let Some(dirs) = std::env::var_os(REMOTE_SYSTEM_BIN_DIRS_TEST_ENV_VAR) {
+        return dirs
+            .to_string_lossy()
+            .split(':')
+            .filter(|dir| !dir.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    REMOTE_SYSTEM_BIN_DIRS.map(str::to_string).to_vec()
+}
+
+#[cfg(debug_assertions)]
+const REMOTE_SYSTEM_BIN_DIRS_TEST_ENV_VAR: &str = "HERDR_TEST_REMOTE_SYSTEM_BIN_DIRS";
 
 fn remote_binary_on_path_any(
     ssh: &RemoteSsh,
@@ -5652,8 +5673,8 @@ function Get-Process {
         });
 
         assert!(script.contains("emit \"$home/.local/bin/goat-herdr\""));
-        assert!(script.contains("emit \"/usr/bin/goat-herdr\""));
-        assert!(script.contains("emit \"/usr/local/bin/goat-herdr\""));
+        assert!(script.contains("emit /usr/bin/goat-herdr\n"));
+        assert!(script.contains("emit /usr/local/bin/goat-herdr\n"));
         assert!(!script.contains("mise/"));
         assert!(!script.contains("nix"));
         assert!(!script.contains("homebrew"));
