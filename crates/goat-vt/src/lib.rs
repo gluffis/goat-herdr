@@ -12,6 +12,7 @@
 pub mod ffi;
 mod format;
 mod input;
+mod kitty;
 mod term;
 mod terminfo;
 
@@ -36,6 +37,8 @@ pub const TERM: &str = "xterm-256color";
 pub struct Error(i32);
 
 const E_INVALID: Error = Error(-2);
+const KITTY_IMAGE_STORAGE_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+const APC_MAX_BYTES_KITTY: usize = 16 * 1024 * 1024;
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -374,6 +377,8 @@ pub struct Terminal {
     max_scrollback: usize,
     write_pty: Option<Box<WritePtyCallback>>,
     color_scheme: Option<ColorScheme>,
+    /// The kitty generation last seen without placements.
+    kitty_empty_generation: StdCell<Option<u64>>,
     #[cfg(windows)]
     tracked_row: Option<usize>,
 }
@@ -391,6 +396,7 @@ impl Terminal {
             max_scrollback,
             write_pty: None,
             color_scheme: None,
+            kitty_empty_generation: StdCell::new(None),
             #[cfg(windows)]
             tracked_row: None,
         })
@@ -466,13 +472,26 @@ impl Terminal {
         self.t.out = out;
     }
 
-    /// Kitty graphics are not implemented by the pure-Rust engine yet; uploads
-    /// are parsed and discarded so they never reach the screen as text.
+    /// Enable kitty graphics with herdr's settings: a 64 MiB image store,
+    /// file, temporary file and shared memory media, a 16 MiB APC payload
+    /// limit, and retained file sources.
     pub fn enable_kitty_graphics(&mut self) -> Result<(), Error> {
+        let limits = kitty::load::Limits {
+            file: true,
+            temporary_dir: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+            shared_memory: true,
+            snapshot_file: true,
+        };
+        self.t.kitty_enable(KITTY_IMAGE_STORAGE_LIMIT_BYTES, limits);
+        self.t.kitty_apc_max = APC_MAX_BYTES_KITTY;
         Ok(())
     }
 
-    pub fn set_kitty_source_forwarding(&mut self, _enabled: bool) -> Result<(), Error> {
+    /// Retain uncompressed RGBA file uploads as immutable host snapshots.
+    pub fn set_kitty_source_forwarding(&mut self, enabled: bool) -> Result<(), Error> {
+        for s in &mut self.t.scr {
+            s.gfx.limits.snapshot_file = enabled;
+        }
         Ok(())
     }
 
@@ -948,31 +967,45 @@ impl Terminal {
     }
 
     pub fn kitty_graphics_generation(&self) -> Result<u64, Error> {
-        Ok(0)
+        Ok(self.t.screen().gfx.generation)
     }
 
     pub fn kitty_graphics_may_have_placements(&self) -> Result<bool, Error> {
-        Ok(false)
+        let generation = self.kitty_graphics_generation()?;
+        Ok(generation != 0 && self.kitty_empty_generation.get() != Some(generation))
     }
 
     /// Current fingerprint of each stored image, placed or not, when it is known
     /// without hashing pixels. `None` means deleted or replaced since last seen.
     pub fn kitty_image_fingerprints(&self, image_ids: &[u32]) -> Result<Vec<Option<u64>>, Error> {
-        Ok(vec![None; image_ids.len()])
+        let images = &self.t.screen().gfx.images;
+        Ok(image_ids
+            .iter()
+            .map(|id| images.get(id).and_then(kitty::render::known_fingerprint))
+            .collect())
     }
 
     pub fn kitty_image_placements(&self) -> Result<Vec<KittyImagePlacement>, Error> {
-        Ok(Vec::new())
+        self.kitty_image_placements_with_data_filter(|_| true)
     }
 
     pub fn kitty_image_placements_with_data_filter<F>(
         &self,
-        _needs_data: F,
+        needs_data: F,
     ) -> Result<Vec<KittyImagePlacement>, Error>
     where
         F: FnMut(KittyImageDescriptor) -> bool,
     {
-        Ok(Vec::new())
+        let storage = &self.t.screen().gfx;
+        let generation = storage.generation;
+        if generation == 0 || self.kitty_empty_generation.get() == Some(generation) {
+            return Ok(Vec::new());
+        }
+        if !kitty::render::has_placements(storage) {
+            self.kitty_empty_generation.set(Some(generation));
+            return Ok(Vec::new());
+        }
+        Ok(kitty::render::placements(&self.t, needs_data))
     }
 
     fn key_opts(&self) -> input::KeyOpts {

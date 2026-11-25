@@ -9,9 +9,13 @@
 )]
 
 use crate::input::{MouseEventMode, MouseFormat};
+use crate::kitty;
+use kitty_exec::{ScrollOp, KITTY_APC_MAX_DEFAULT};
 use std::collections::{HashMap, VecDeque};
 use unicode_segmentation::GraphemeCursor;
 use unicode_width::UnicodeWidthChar;
+
+mod kitty_exec;
 
 pub(crate) const W_NARROW: u8 = 0;
 pub(crate) const W_WIDE: u8 = 1;
@@ -1143,6 +1147,8 @@ pub(crate) struct Screen {
     /// end of the line (OSC 133;I). Not part of DECSC.
     sem: u8,
     sem_eol: bool,
+    /// Kitty graphics images and placements of this screen.
+    pub gfx: kitty::Storage,
 }
 
 impl Screen {
@@ -1161,6 +1167,7 @@ impl Screen {
             cap_cols: cols,
             sem: SEM_OUTPUT,
             sem_eol: false,
+            gfx: kitty::Storage::new(0, kitty::load::Limits::default()),
         }
     }
     /// Apply resize results. The live cursor keeps its pending wrap; the saved
@@ -1288,6 +1295,18 @@ pub(crate) struct Term {
     utf_cp: u32,
     utf_need: u8,
     str_kind: u8,
+    /// The SOS/PM/APC string being read (Ghostty treats all three as APC).
+    apc: Apc,
+    /// Kitty graphics APC payload limit.
+    pub kitty_apc_max: usize,
+}
+
+/// APC protocol state (Ghostty's apc.Handler).
+pub(crate) enum Apc {
+    Idle,
+    Identify,
+    Kitty(Box<kitty::command::Parser>),
+    Ignore,
 }
 
 macro_rules! cur {
@@ -1363,6 +1382,8 @@ impl Term {
             utf_cp: 0,
             utf_need: 0,
             str_kind: 0,
+            apc: Apc::Idle,
+            kitty_apc_max: KITTY_APC_MAX_DEFAULT,
         }
     }
 
@@ -1584,7 +1605,12 @@ impl Term {
                 // follow Ghostty's parse table: 0x80-0x9F are C1 controls
                 // (ESC + b-0x40) and 0xA0-0xFF are ignored. OSC and DCS
                 // keep them as UTF-8 payload.
+                // SOS/PM/APC entry bytes continue the current string.
+                St::Str if matches!(b, 0x98 | 0x9e | 0x9f) => {}
                 St::Esc | St::Csi | St::CsiIgnore | St::Str if b >= 0x80 => {
+                    if self.st == St::Str && b <= 0x9f {
+                        self.apc_end();
+                    }
                     if b <= 0x9f {
                         self.st = St::Esc;
                         self.ni = 0;
@@ -1657,12 +1683,27 @@ impl Term {
                         continue;
                     }
                 }
+                // Ghostty ends SOS/PM/APC strings on ESC, CAN, SUB and C1
+                // controls only (BEL is content) and runs the APC command
+                // whichever ends it.
                 St::Str => match b {
-                    0x1b => self.st = St::StrEsc,
-                    0x9c => self.st = St::Ground,
-                    0x18 | 0x1a => self.st = St::Ground,
-                    0x07 if self.str_kind == b'_' => self.st = St::Ground,
-                    _ => {}
+                    0x1b => {
+                        self.apc_end();
+                        self.st = St::StrEsc;
+                    }
+                    0x18 | 0x1a => {
+                        self.apc_end();
+                        self.st = St::Ground;
+                    }
+                    _ => {
+                        let end = data[i..]
+                            .iter()
+                            .position(|&c| matches!(c, 0x18 | 0x1a | 0x1b) || c >= 0x80)
+                            .map_or(n, |o| i + o);
+                        self.apc_put(&data[i..end]);
+                        i = end;
+                        continue;
+                    }
                 },
                 St::StrEsc => {
                     if b == b'\\' {
@@ -1724,6 +1765,7 @@ impl Term {
                             self.c1 = false;
                             self.str_kind = b;
                             self.st = St::Str;
+                            self.apc = Apc::Identify;
                             return;
                         }
                         _ => {}
@@ -2335,7 +2377,9 @@ impl Term {
         if y == self.bot {
             let x = cur!(self).x;
             if x >= self.left && x <= self.right {
+                let k = self.kitty_scroll_begin(-1, self.kitty_scroll_up_op());
                 self.scroll_up(1);
+                self.kitty_scroll_end(k);
             }
         } else if y < self.rows - 1 {
             cur!(self).y += 1;
@@ -2361,7 +2405,9 @@ impl Term {
             // Scrolling keeps a pending wrap; moving up clears it (Ghostty).
             let x = cur!(self).x;
             if x >= self.left && x <= self.right {
+                let k = self.kitty_scroll_begin(1, ScrollOp::InPlace);
                 self.scroll_down_region(self.top, 1);
+                self.kitty_scroll_end(k);
             }
         } else {
             if y > 0 {
@@ -2416,6 +2462,7 @@ impl Term {
         s.lines.push_back(Row::new(cols, BLANK, v));
         while s.lines.len() > cap {
             s.lines.pop_front();
+            s.rows_dropped(1, false);
         }
     }
 
@@ -2450,6 +2497,7 @@ impl Term {
         let mut spare: Option<Row> = None;
         while self.hist_bytes > self.max_bytes && s.lines.len() + 1 - rows > min_hist {
             let Some(r) = s.lines.pop_front() else { break };
+            s.rows_dropped(1, false);
             self.hist_bytes = self.hist_bytes.saturating_sub(r.bytes());
             self.compacted = self.compacted.saturating_sub(1);
             if let Some(vp) = &mut self.viewport {
@@ -2844,6 +2892,7 @@ impl Term {
                     self.clear_row(y, fill);
                 }
                 cur!(self).pending = false;
+                self.kitty_clear_screen();
                 self.full_ver += 1;
             }
             // Scroll the screen contents into history, then the rows are blank.
@@ -2852,6 +2901,7 @@ impl Term {
             22 => {
                 self.scroll_clear();
                 cur!(self).pending = false;
+                self.kitty_clear_screen();
                 self.full_ver += 1;
             }
             3 if self.alt => {
@@ -2859,6 +2909,7 @@ impl Term {
                 let s = &mut self.scr[1];
                 let n = s.lines.len() - rows;
                 s.lines.drain(..n);
+                s.rows_dropped(n, true);
                 self.full_ver += 1;
             }
             3 => {
@@ -2866,6 +2917,7 @@ impl Term {
                 let s = &mut self.scr[0];
                 let n = s.lines.len() - rows;
                 s.lines.drain(..n);
+                s.rows_dropped(n, true);
                 self.hist_bytes = 0;
                 self.compacted = 0;
                 self.viewport = None;
@@ -3075,6 +3127,10 @@ impl Term {
         if to_alt && !self.alt_made {
             self.alt_made = true;
             self.scr[1].cap_cols = self.cols;
+            // Ghostty creates the alternate screen with the primary's kitty
+            // limits.
+            let p = &self.scr[0].gfx;
+            self.scr[1].gfx = kitty::Storage::new(p.total_limit, p.limits.clone());
         }
         let c = cur!(self);
         let sem = (
@@ -3348,8 +3404,17 @@ impl Term {
             self.full_ver,
             self.style_epoch,
             self.activity,
+            (
+                self.scr[0].gfx.total_limit,
+                self.scr[0].gfx.limits.clone(),
+                self.kitty_apc_max,
+            ),
         );
         *self = Term::new(cols, rows, max);
+        // Kitty storage is emptied but keeps its limits (Ghostty).
+        let (limit, limits, apc_max) = keep.14;
+        self.scr[0].gfx = kitty::Storage::new(limit, limits);
+        self.kitty_apc_max = apc_max;
         self.prompt_redraw = REDRAW_ALL;
         self.out = keep.0;
         self.bell = keep.1;
@@ -3464,16 +3529,26 @@ impl Term {
                 // Ghostty scrolls into history only with scrollback or a region
                 // reaching the last row; otherwise SU is deleteLines.
                 let no_scrollback = self.alt || self.max_bytes == 0;
+                let n = self.p(0, 1);
+                let h = (self.bot - self.top + 1).min(n) as isize;
+                let k = self.kitty_scroll_begin(-h, self.kitty_scroll_up_op());
                 if self.top == 0
                     && self.full_width()
                     && (!no_scrollback || self.bot == self.rows - 1)
                 {
-                    self.scroll_up(self.p(0, 1));
+                    self.scroll_up(n);
                 } else {
-                    self.delete_lines_at(self.top, self.p(0, 1), true);
+                    self.delete_lines_at(self.top, n, true);
                 }
+                self.kitty_scroll_end(k);
             }
-            (0, 0, b'T') => self.scroll_down_region(self.top, self.p(0, 1)),
+            (0, 0, b'T') => {
+                let n = self.p(0, 1);
+                let h = (self.bot - self.top + 1).min(n) as isize;
+                let k = self.kitty_scroll_begin(h, ScrollOp::InPlace);
+                self.scroll_down_region(self.top, n);
+                self.kitty_scroll_end(k);
+            }
             (0, 0, b'X') => {
                 let cu = cur!(self);
                 let fill = self.blank_cell();
@@ -4152,6 +4227,7 @@ impl Term {
             let cur = self.scr[0].cur;
             let mut lines = std::mem::take(&mut self.scr[0].lines);
             let saved = self.scr[0].saved.map(|s| (s.x, s.y));
+            let mut kp = self.scr[0].take_pins();
             let (nl, cursors) = resize_screen(
                 &mut lines,
                 old_cols,
@@ -4160,6 +4236,7 @@ impl Term {
                 rows,
                 (cur.x, cur.y),
                 saved,
+                &mut kp,
                 reflow && cols != old_cols,
                 true,
                 self.max_bytes == 0,
@@ -4168,6 +4245,7 @@ impl Term {
                 &mut self.ver,
             );
             self.scr[0].lines = nl;
+            self.scr[0].put_pins(&kp);
             // Ghostty keeps the live cursor's pending wrap across a resize.
             self.scr[0].place_cursors(cursors, cols);
         }
@@ -4175,6 +4253,7 @@ impl Term {
             let cur = self.scr[1].cur;
             let mut lines = std::mem::take(&mut self.scr[1].lines);
             let saved = self.scr[1].saved.map(|s| (s.x, s.y));
+            let mut kp = self.scr[1].take_pins();
             let (nl, cursors) = resize_screen(
                 &mut lines,
                 old_cols,
@@ -4183,6 +4262,7 @@ impl Term {
                 rows,
                 (cur.x, cur.y),
                 saved,
+                &mut kp,
                 false,
                 false,
                 true,
@@ -4191,6 +4271,7 @@ impl Term {
                 &mut self.ver,
             );
             self.scr[1].lines = nl;
+            self.scr[1].put_pins(&kp);
             self.scr[1].place_cursors(cursors, cols);
         }
         self.cols = cols;
@@ -4215,11 +4296,13 @@ impl Term {
         self.activity = self.activity.wrapping_add(1);
         if self.max_bytes == 0 {
             s.lines.drain(..hist);
+            s.rows_dropped(hist, true);
             self.hist_bytes = 0;
         } else {
             let min_hist = min_history_rows(cols, rows);
             while self.hist_bytes > self.max_bytes && s.lines.len() > r + min_hist {
                 if let Some(row) = s.lines.pop_front() {
+                    s.rows_dropped(1, false);
                     self.hist_bytes = self.hist_bytes.saturating_sub(row.bytes());
                 }
             }
@@ -4256,11 +4339,13 @@ impl Term {
         let s = &mut self.scr[0];
         let hist = s.lines.len() - rows;
         s.lines.drain(..hist);
+        s.rows_dropped(hist, true);
         self.hist_bytes = 0;
         self.compacted = 0;
         if first > 0 {
             let s = &mut self.scr[0];
             s.lines.drain(..first as usize);
+            s.rows_dropped(first as usize, true);
             for _ in 0..first {
                 self.ver += 1;
                 let r = Row::new(self.cols as usize, BLANK, self.ver);
@@ -4371,6 +4456,9 @@ fn resize_screen(
     rows: u16,
     cur: (u16, u16),
     saved: Option<(u16, u16)>,
+    // Kitty placement anchors (absolute rows), tracked like Ghostty's pins.
+    // A pin whose row is dropped becomes `None`.
+    extra: &mut [Option<RPos>],
     reflow: bool,
     primary: bool,
     // The screen has no scrollback, so Ghostty erases its history.
@@ -4393,16 +4481,16 @@ fn resize_screen(
     let base = out.len() - or;
     // Ghostty passes the cursor from before the resize to both steps.
     let orig_cy = cur.1 as usize;
-    let mut pins = [
-        Some(RPos {
-            y: base + cur.1 as usize,
-            x: cur.0 as usize,
-        }),
-        saved.map(|(x, y)| RPos {
-            y: base + y as usize,
-            x: x as usize,
-        }),
-    ];
+    let mut pins = Vec::with_capacity(2 + extra.len());
+    pins.push(Some(RPos {
+        y: base + cur.1 as usize,
+        x: cur.0 as usize,
+    }));
+    pins.push(saved.map(|(x, y)| RPos {
+        y: base + y as usize,
+        x: x as usize,
+    }));
+    pins.extend_from_slice(extra);
     if reflow {
         *cap_cols = cols;
     } else if cols > old_cols
@@ -4484,6 +4572,14 @@ fn resize_screen(
     };
     let cur = pins[0].and_then(place).unwrap_or((0, 0));
     let saved = saved.map(|_| pins[1].and_then(place));
+    for (e, p) in extra.iter_mut().zip(&pins[2..]) {
+        *e = p.and_then(|p| {
+            (p.y >= popped).then(|| RPos {
+                y: p.y - popped,
+                x: p.x.min(c - 1),
+            })
+        });
+    }
     (out, (cur, saved))
 }
 
@@ -4491,7 +4587,7 @@ fn resize_rows(
     out: &mut VecDeque<Row>,
     old_r: usize,
     new_r: usize,
-    pins: &[Option<RPos>; 2],
+    pins: &[Option<RPos>],
     orig_cy: usize,
     cols: usize,
     ver: &mut u64,
@@ -4537,7 +4633,7 @@ fn reflow_step(
     old_cols: usize,
     cols: usize,
     screen_rows: usize,
-    pins: &mut [Option<RPos>; 2],
+    pins: &mut [Option<RPos>],
     // Ghostty's resizeCols measures the rows below the cursor with the
     // cursor row from before the row resize, against the new row count.
     orig_cy: usize,
@@ -4645,7 +4741,7 @@ fn reflow_lines(
     lines: &mut VecDeque<Row>,
     old_cols: usize,
     cols: usize,
-    pins: &mut [Option<RPos>; 2],
+    pins: &mut [Option<RPos>],
     bce: &[bool],
     ver: &mut u64,
 ) -> VecDeque<Row> {
@@ -4654,14 +4750,17 @@ fn reflow_lines(
     let mut lgr: Vec<(usize, Box<[u32]>)> = Vec::new();
     let mut lflags: u8 = 0;
     // Logical-line offsets of the tracked positions and where they land.
-    let mut news: [Option<(usize, usize)>; 2] = [None; 2];
+    let np = pins.len();
+    let mut news: Vec<Option<(usize, usize)>> = vec![None; np];
+    let mut offs: Vec<Option<usize>> = vec![None; np];
+    let mut pin_x: Vec<Option<usize>> = vec![None; np];
     let mut abs = 0usize;
     let mut pending_blank = 0usize;
     // Where Ghostty's reflow cursor stopped after the last written row. It
     // only moves to the next row when the next row is written, so pins
     // clamped at the start of a line use this stale column.
     let mut last_x = 0usize;
-    let orig = *pins;
+    let orig = pins.to_vec();
     let src = std::mem::take(lines);
     let n = src.len();
     let mut it = src.into_iter();
@@ -4671,7 +4770,7 @@ fn reflow_lines(
         let viewport_row = abs == 0;
         logical.clear();
         lgr.clear();
-        let mut offs: [Option<usize>; 2] = [None; 2];
+        offs.fill(None);
         let mut srcs: Vec<(usize, u8)> = Vec::new();
         let mut heads: Vec<usize> = Vec::new();
         let mut first = true;
@@ -4684,7 +4783,7 @@ fn reflow_lines(
             }
             let start = logical.len();
             let mut cells = r.cells;
-            let mut pin_x: [Option<usize>; 2] = [None; 2];
+            pin_x.fill(None);
             for (i, p) in orig.iter().enumerate() {
                 if let Some(p) = p.filter(|p| p.y == abs) {
                     pin_x[i] = Some(p.x);
@@ -4852,7 +4951,7 @@ fn reflow_lines(
                 if need == 2 && cols >= 2 && row.cells.len() < cols {
                     // Ghostty moves the cursor before the wide char wraps,
                     // so a cursor on it ends up on the spacer head.
-                    for i in 0..2 {
+                    for i in 0..np {
                         if offs[i] == Some(k) {
                             news[i] = Some((out.len(), row.cells.len()));
                         }
@@ -4863,7 +4962,7 @@ fn reflow_lines(
                 row.flags = src_flag;
                 first_row = false;
             }
-            for i in 0..2 {
+            for i in 0..np {
                 if offs[i] == Some(k) && news[i].is_none() {
                     news[i] = Some((out.len(), row.cells.len()));
                 }
@@ -4892,7 +4991,7 @@ fn reflow_lines(
                     row.cells.push(tail);
                 }
             }
-            for i in 0..2 {
+            for i in 0..np {
                 if offs[i] == Some(k + 1) && w == W_WIDE {
                     // the position sat on the tail
                     news[i] = Some((out.len(), row.cells.len() - 1));
@@ -4901,7 +5000,7 @@ fn reflow_lines(
             k += 1;
         }
         head_wrap!(logical.len());
-        for i in 0..2 {
+        for i in 0..np {
             let Some(off) = offs[i] else { continue };
             if off >= logical.len() && news[i].is_none() {
                 let mut x = row.cells.len() + (off - logical.len());
@@ -4920,7 +5019,7 @@ fn reflow_lines(
             row.cells.len().min(cols - 1)
         };
         push_row(&mut row, &mut out, ver, false, !first_row);
-        for i in 0..2 {
+        for i in 0..np {
             if let Some((y, x)) = news[i].take() {
                 while out.len() <= y {
                     *ver += 1;

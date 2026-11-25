@@ -68,7 +68,6 @@ fn incremental_compression_preserves_cold_scrollback() {
 }
 
 #[test]
-#[ignore = "kitty graphics are a later phase of the pure-Rust engine"]
 fn kitty_png_replacement_rejects_invalid_payload_without_placing_it() {
     use base64::Engine as _;
     let mut png = Vec::new();
@@ -101,7 +100,6 @@ fn kitty_png_replacement_rejects_invalid_payload_without_placing_it() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "kitty graphics are a later phase of the pure-Rust engine"]
 fn kitty_file_image_survives_source_mutation_and_unlink() {
     use base64::Engine as _;
     let path = std::path::PathBuf::from(format!(
@@ -130,7 +128,6 @@ fn kitty_file_image_survives_source_mutation_and_unlink() {
 }
 
 #[test]
-#[ignore = "kitty graphics are a later phase of the pure-Rust engine"]
 fn kitty_graphics_direct_rgba_placement_is_queryable() {
     let mut terminal = Terminal::new(10, 5, 0).unwrap();
     terminal.enable_kitty_graphics().unwrap();
@@ -150,7 +147,6 @@ fn kitty_graphics_direct_rgba_placement_is_queryable() {
 }
 
 #[test]
-#[ignore = "kitty graphics are a later phase of the pure-Rust engine"]
 fn kitty_graphics_queries_require_explicit_enablement() {
     let mut terminal = Terminal::new(10, 5, 0).unwrap();
     let responses = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
@@ -197,7 +193,6 @@ fn disabled_kitty_graphics_discards_uploads_across_screen_changes() {
 }
 
 #[test]
-#[ignore = "kitty graphics are a later phase of the pure-Rust engine"]
 fn kitty_graphics_file_medium_rgba_placement_is_queryable() {
     use base64::Engine;
 
@@ -234,7 +229,6 @@ fn kitty_graphics_file_medium_rgba_placement_is_queryable() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "kitty graphics are a later phase of the pure-Rust engine"]
 fn kitty_graphics_file_upload_can_be_placed_later() {
     use base64::Engine as _;
 
@@ -269,7 +263,6 @@ fn kitty_graphics_file_upload_can_be_placed_later() {
 }
 
 #[test]
-#[ignore = "kitty graphics are a later phase of the pure-Rust engine"]
 fn kitty_graphics_unicode_placeholder_placement_is_queryable() {
     let mut terminal = Terminal::new(10, 5, 0).unwrap();
     terminal.enable_kitty_graphics().unwrap();
@@ -2265,4 +2258,77 @@ fn wide_wrap_inside_a_right_margin_leaves_a_styled_blank() {
         assert!(styled, "{input:?}");
         assert_eq!(content_bg, None, "{input:?}");
     }
+}
+
+fn kitty_terminal(cols: u16, rows: u16) -> Terminal {
+    let mut terminal = Terminal::new(cols, rows, 1 << 20).unwrap();
+    terminal.enable_kitty_graphics().unwrap();
+    terminal.resize(cols, rows, 8, 16).unwrap();
+    terminal
+}
+
+#[test]
+fn apc_strings_end_on_string_terminators_not_bel() {
+    let mut terminal = Terminal::new(20, 3, 0).unwrap();
+    terminal.write(b"\x1b_Gabc\x07xyz\x1b\\Q");
+    let text = terminal.read_text_viewport((0, 0), (19, 0), false).unwrap();
+    assert_eq!(text.trim_end(), "Q");
+}
+
+#[test]
+fn kitty_placement_follows_its_row_as_the_screen_scrolls() {
+    let mut terminal = kitty_terminal(10, 4);
+    terminal.write(b"\nab\x1b_Ga=T,f=32,s=1,v=1,i=1,c=2,r=1,C=1,q=2;/wAA/w==\x1b\\\n\n\n");
+    let placements = terminal.kitty_image_placements().unwrap();
+    assert_eq!(placements.len(), 1);
+    assert_eq!(
+        (
+            placements[0].render.viewport_col,
+            placements[0].render.viewport_row
+        ),
+        (2, 0)
+    );
+    // One more line moves it into history, out of the viewport.
+    terminal.write(b"\n");
+    assert!(terminal.kitty_image_placements().unwrap().is_empty());
+}
+
+#[test]
+fn kitty_erase_display_clears_visible_placements() {
+    let mut terminal = kitty_terminal(10, 4);
+    terminal.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,q=2;/wAA/w==\x1b\\");
+    assert_eq!(terminal.kitty_image_placements().unwrap().len(), 1);
+    terminal.write(b"\x1b[2J");
+    assert!(terminal.kitty_image_placements().unwrap().is_empty());
+}
+
+#[test]
+fn kitty_region_scroll_moves_and_clips_placements_inside_it() {
+    let place = b"\x1b[2;5r\x1b[3;1H\x1b_Ga=T,f=32,s=2,v=2,i=1,c=2,r=2,C=1,q=2;AAECAwQFBgcICQoLDA0ODw==\x1b\\";
+    let mut terminal = kitty_terminal(10, 6);
+    terminal.write(place);
+    terminal.write(b"\x1b[1S");
+    let r = terminal.kitty_image_placements().unwrap()[0].render;
+    assert_eq!(
+        (r.viewport_row, r.grid_rows, r.source_y, r.source_height),
+        (1, 2, 0, 2)
+    );
+    // Scrolling past the region's top margin crops the image's top row.
+    let mut terminal = kitty_terminal(10, 6);
+    terminal.write(place);
+    terminal.write(b"\x1b[2S");
+    let r = terminal.kitty_image_placements().unwrap()[0].render;
+    assert_eq!(
+        (r.viewport_row, r.grid_rows, r.source_y, r.source_height),
+        (1, 1, 1, 1)
+    );
+}
+
+#[test]
+fn kitty_placement_anchor_reflows_with_its_text() {
+    let mut terminal = kitty_terminal(10, 4);
+    terminal.write(b"abcdefghijklmn\x1b_Ga=T,f=32,s=1,v=1,i=1,C=1,q=2;/wAA/w==\x1b\\");
+    terminal.resize(20, 4, 8, 16).unwrap();
+    let r = terminal.kitty_image_placements().unwrap()[0].render;
+    assert_eq!((r.viewport_col, r.viewport_row), (14, 0));
 }

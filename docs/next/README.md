@@ -46,7 +46,7 @@ Things upstream herdr supports that this build skipped or simplified.
 
 **Missing features**
 
-- [ ] **Kitty graphics protocol.** Inline images in panes: image upload (direct, file, temp file, shared memory), PNG decoding, placements, Unicode placeholders, and passing image files through to clients. Uploads are currently parsed and discarded. 14 app tests and 7 engine tests fail or are ignored until this lands.
+- [ ] **Kitty graphics animation.** Animation frames and controls (`a=f`, `a=a`, `a=c`) are ignored, and frame deletes (`d=f`) only delete whole images. Still images, placements, Unicode placeholders, and file media work.
 - [ ] **Prompt redraw on resize.** With OSC 133 shell integration, Ghostty clears prompt lines on resize when the shell redraws its prompt. This build only records which rows are prompts.
 - [ ] **Protected cells.** DECSCA, plus erase commands (DECSED/DECSEL) that leave protected cells alone.
 - [ ] **Reverse wrap (DEC modes 45 and 1045).** The modes can be set, but Backspace never wraps to the previous line.

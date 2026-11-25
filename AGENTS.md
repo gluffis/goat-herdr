@@ -136,8 +136,12 @@ Behavior the app depends on follows Ghostty and is pinned by the crate tests and
 the app's terminal tests; when changing parsing, reflow, or reply formats, run
 both.
 
-Kitty graphics are not implemented yet: uploads are parsed and discarded, and
-the kitty tests in the crate are `#[ignore]`d until that phase lands.
+Kitty graphics live in `crates/goat-vt/src/kitty/` (command parsing, image
+loading, per-screen storage and placement render info) and
+`crates/goat-vt/src/term/kitty_exec.rs` (APC capture and command execution).
+Placement anchors are absolute row indices: keep them current when rows are
+dropped from the front of a screen, and pass them through reflow with the cursor
+pins. Animation is not implemented.
 
 ## Docs
 
