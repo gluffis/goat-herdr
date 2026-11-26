@@ -51,7 +51,7 @@ Things upstream herdr supports that this build skipped or simplified.
 **Platform and tooling**
 
 - [ ] **Windows.** Not built or tested. `just windows-lint` (Windows-target clippy, no SDK needed) passes.
-- [ ] **Live agent detection smoke tests.** Claude Code and opencode pass (idle, working, and blocked). Codex, Gemini, and the other supported agents have not been tested with this engine.
+- [ ] **Live agent detection smoke tests.** Claude Code, Codex, opencode, Qwen Code, Kilo, and Cline pass (idle, working, and blocked); pi passes idle and working (it has no permission prompts). Gemini, GitHub Copilot, and the other agents that need an account have not been tested with this engine.
 
 **Later**
 

@@ -216,7 +216,7 @@ fn lookup_agent(name: &str) -> Option<Agent> {
         "amp" | "amp-local" => Some(Agent::Amp),
         "grok" | "grok-build" => Some(Agent::Grok),
         "hermes" | "hermes-agent" => Some(Agent::Hermes),
-        "kilo" | "kilo-code" | "kilo code" => Some(Agent::Kilo),
+        "kilo" | ".kilo" | "kilo-code" | "kilo code" => Some(Agent::Kilo),
         "qodercli" | "qoderclicn" | "qoder" | "qodercn" => Some(Agent::Qodercli),
         "qwen" | "qwen-code" | "qwen code" => Some(Agent::Qwen),
         "letta" | "letta-code" | "letta code" => Some(Agent::Letta),
@@ -402,7 +402,7 @@ fn normalized_process_name(process: &crate::platform::ForegroundProcess) -> Stri
             {
                 if matches!(
                     identify_agent(&wrapped_agent),
-                    Some(Agent::Qwen | Agent::Cline | Agent::Letta)
+                    Some(Agent::Qwen | Agent::Cline | Agent::Kilo | Agent::Letta)
                 ) {
                     return wrapped_agent;
                 }
@@ -1232,6 +1232,33 @@ mod tests {
             assert_eq!(
                 identify_agent_in_job(&job),
                 Some((Agent::Cline, name.to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn identify_agent_in_job_detects_kilo_npm_launcher() {
+        // `npm install -g @kilocode/cli` runs a node wrapper that spawns the
+        // native `.kilo` binary in the same process group.
+        let wrapper = foreground_process(123, "MainThread", &["node", "/home/user/.npm/bin/kilo"]);
+        let native = foreground_process(
+            124,
+            ".kilo",
+            &["/home/user/.npm/lib/node_modules/@kilocode/cli/bin/.kilo"],
+        );
+        for processes in [
+            vec![wrapper.clone()],
+            vec![native.clone()],
+            vec![wrapper, native],
+        ] {
+            let job = crate::platform::ForegroundJob {
+                process_group_id: 123,
+                processes,
+            };
+
+            assert_eq!(
+                identify_agent_in_job(&job).map(|(agent, _)| agent),
+                Some(Agent::Kilo)
             );
         }
     }
