@@ -382,8 +382,6 @@ pub struct Terminal {
     color_scheme: Option<ColorScheme>,
     /// The kitty generation last seen without placements.
     kitty_empty_generation: StdCell<Option<u64>>,
-    #[cfg(windows)]
-    tracked_row: Option<usize>,
 }
 
 // Unicode White_Space, matching Rust's char::is_whitespace URL boundaries.
@@ -400,8 +398,6 @@ impl Terminal {
             write_pty: None,
             color_scheme: None,
             kitty_empty_generation: StdCell::new(None),
-            #[cfg(windows)]
-            tracked_row: None,
         })
     }
 
@@ -591,11 +587,11 @@ impl Terminal {
         })
     }
 
-    #[cfg(windows)]
+    /// Track the row at viewport row `y` and return the screen row the
+    /// previously tracked row has moved to (`None` once it was pruned or the
+    /// terminal was reset). Used by the Windows recent-output fallback.
     pub fn track_row(&mut self, y: u32) -> Option<usize> {
-        let prev = self.tracked_row;
-        self.tracked_row = Some(self.t.viewport_top() + y as usize);
-        prev
+        self.t.track_row(y as usize)
     }
 
     fn check_screen(&self, x: u16, y: u32) -> Result<usize, Error> {

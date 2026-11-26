@@ -50,7 +50,7 @@ Things upstream herdr supports that this build skipped or simplified.
 
 **Platform and tooling**
 
-- [ ] **Windows.** Not built or tested. `track_row` (used by the Windows recent-output fallback) is a simplified stub, but `just windows-lint` (Windows-target clippy, no SDK needed) passes.
+- [ ] **Windows.** Not built or tested. `just windows-lint` (Windows-target clippy, no SDK needed) passes.
 - [ ] **Live agent detection smoke tests.** Claude Code and opencode pass (idle, working, and blocked). Codex, Gemini, and the other supported agents have not been tested with this engine.
 
 **Later**

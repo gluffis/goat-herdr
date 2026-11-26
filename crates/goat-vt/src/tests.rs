@@ -2670,3 +2670,90 @@ fn bench_packed_scrollback_memory() {
         }
     }
 }
+
+fn screen_row_text(terminal: &Terminal, y: usize) -> String {
+    let rows = terminal.screen_text_rows_range(y, y + 1).unwrap();
+    let text: String = rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .flat_map(|cell| &cell.graphemes)
+        .filter_map(|&cp| char::from_u32(cp))
+        .collect();
+    text.trim_end().to_owned()
+}
+
+#[test]
+fn tracked_row_follows_scrolling_and_history_pruning() {
+    let mut terminal = Terminal::new(200, 3, 1).unwrap();
+    terminal.write(b"a\r\nb\r\nline-0000");
+    assert_eq!(terminal.track_row(2), None);
+    let mut prunes = 0;
+    for n in 1..3000 {
+        let before = terminal.scrollbar().unwrap().total;
+        terminal.write(format!("\r\nline-{n:04}").as_bytes());
+        if terminal.scrollbar().unwrap().total <= before {
+            prunes += 1;
+        }
+        let row = terminal.track_row(2).expect("tracked row survives");
+        assert_eq!(
+            screen_row_text(&terminal, row),
+            format!("line-{:04}", n - 1)
+        );
+    }
+    assert!(prunes > 0, "history was never pruned");
+}
+
+#[test]
+fn tracked_row_is_lost_when_its_row_is_pruned() {
+    let mut terminal = Terminal::new(200, 3, 1).unwrap();
+    terminal.write(b"first\r\n\r\n");
+    assert_eq!(terminal.track_row(0), None);
+    let start = terminal.scrollbar().unwrap().total;
+    let mut n = 0;
+    while terminal.scrollbar().unwrap().total >= start + n {
+        n += 1;
+        assert!(n < 5000, "history was never pruned");
+        terminal.write(format!("\r\nline-{n:04}").as_bytes());
+    }
+    assert_eq!(terminal.track_row(0), None);
+}
+
+#[test]
+fn tracked_row_follows_reflow() {
+    let mut terminal = Terminal::new(10, 4, 1_000_000).unwrap();
+    terminal.write(b"aaaaaaaaaaBB\r\nmark");
+    assert_eq!(screen_row_text(&terminal, 2), "mark");
+    assert_eq!(terminal.track_row(2), None);
+    terminal.resize(20, 4, 8, 16).unwrap();
+    let row = terminal.track_row(0).expect("tracked row survives reflow");
+    assert_eq!(row, 1);
+    assert_eq!(screen_row_text(&terminal, row), "mark");
+}
+
+#[test]
+fn tracked_row_uses_the_scrolled_viewport_and_survives_the_alt_screen() {
+    let mut terminal = Terminal::new(20, 3, 1_000_000).unwrap();
+    write_numbered_lines(&mut terminal, 50);
+    terminal.scroll_viewport_delta(-10);
+    let top = first_rendered_row_text(&terminal);
+    terminal.track_row(0);
+    terminal.scroll_viewport_bottom();
+    terminal.write(b"\x1b[?1049h");
+    write_numbered_lines(&mut terminal, 20);
+    terminal.write(b"\x1b[?1049l");
+    write_numbered_lines(&mut terminal, 5);
+    let row = terminal.track_row(0).expect("tracked row survives");
+    assert_eq!(screen_row_text(&terminal, row), top);
+}
+
+#[test]
+fn tracked_row_is_erased_with_history_and_lost_on_reset() {
+    let mut terminal = Terminal::new(20, 3, 1_000_000).unwrap();
+    terminal.write(b"mark");
+    terminal.track_row(0);
+    write_numbered_lines(&mut terminal, 10);
+    terminal.write(b"\x1b[3J");
+    assert_eq!(terminal.track_row(0), Some(0));
+    terminal.write(b"\x1bc");
+    assert_eq!(terminal.track_row(0), None);
+}

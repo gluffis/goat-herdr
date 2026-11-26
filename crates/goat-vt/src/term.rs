@@ -643,6 +643,9 @@ pub(crate) struct Screen {
     protected_mode: u8,
     /// Kitty graphics images and placements of this screen.
     pub gfx: kitty::Storage,
+    /// The row tracked by `Term::track_row`, kept current like a kitty
+    /// placement anchor (Ghostty's tracked grid ref).
+    pub tracked: Option<kitty::Pin>,
 }
 
 impl Screen {
@@ -663,6 +666,7 @@ impl Screen {
             sem_eol: false,
             protected_mode: PROT_OFF,
             gfx: kitty::Storage::new(0, kitty::load::Limits::default()),
+            tracked: None,
         }
     }
     /// Apply resize results. The live cursor keeps its pending wrap; the saved
@@ -905,6 +909,29 @@ impl Term {
     pub fn total(&self) -> usize {
         self.screen().lines.len()
     }
+    /// Track the row at viewport row `y` on the active screen, replacing the
+    /// previously tracked row, and return where that row is now as a screen
+    /// row (history included). Like Ghostty's tracked grid refs, it follows
+    /// its row through scrolling, history pruning, and reflow, and gives
+    /// `None` once its row was pruned or the terminal was reset.
+    pub fn track_row(&mut self, y: usize) -> Option<usize> {
+        let prev = self
+            .scr
+            .iter_mut()
+            .find_map(|s| s.tracked.take())
+            .filter(|pin| !pin.garbage)
+            .map(|pin| pin.y);
+        if y < self.rows as usize {
+            let y = self.viewport_top() + y;
+            self.scr[self.alt as usize].tracked = Some(kitty::Pin {
+                y,
+                x: 0,
+                garbage: false,
+            });
+        }
+        prev
+    }
+
     pub fn viewport_top(&self) -> usize {
         let b = self.base();
         if self.alt {

@@ -1068,16 +1068,19 @@ impl Storage {
             return;
         }
         for pin in self.pins_mut() {
-            if pin.y >= n {
-                pin.y -= n;
-            } else if erase {
-                pin.y = 0;
-                pin.x = 0;
-            } else {
-                pin.y = 0;
-                pin.x = 0;
-                pin.garbage = true;
-            }
+            pin_rows_dropped(pin, n, erase);
         }
+    }
+}
+
+/// Rows were dropped from the front: shift the pin, or mark it as garbage
+/// (pruning) or move it to the first row (erasing) if its row was dropped.
+pub(crate) fn pin_rows_dropped(pin: &mut Pin, n: usize, erase: bool) {
+    if pin.y >= n {
+        pin.y -= n;
+    } else {
+        pin.y = 0;
+        pin.x = 0;
+        pin.garbage |= !erase;
     }
 }

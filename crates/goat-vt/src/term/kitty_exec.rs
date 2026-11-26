@@ -15,45 +15,62 @@ impl Screen {
         if !self.gfx.placements.is_empty() {
             self.gfx.rows_dropped(n, erase);
         }
+        if let Some(pin) = &mut self.tracked {
+            crate::kitty::pin_rows_dropped(pin, n, erase);
+        }
     }
 
-    /// Placement anchors as reflow pins, in storage order. Entries that are
-    /// not live pins are `None` and are left alone by `put_pins`.
+    /// Placement anchors as reflow pins, in storage order, then the tracked
+    /// row if there is one. Entries that are not live pins are `None` and are
+    /// left alone by `put_pins`.
     pub(super) fn take_pins(&self) -> Vec<Option<RPos>> {
-        if self.gfx.placements.is_empty() {
-            return Vec::new();
-        }
-        self.gfx
+        let live = |pin: Pin| {
+            (!pin.garbage).then_some(RPos {
+                y: pin.y,
+                x: pin.x as usize,
+            })
+        };
+        let mut pins: Vec<_> = self
+            .gfx
             .placements
             .values()
             .map(|p| match p.location {
-                Location::Pin(pin) if !pin.garbage => Some(RPos {
-                    y: pin.y,
-                    x: pin.x as usize,
-                }),
+                Location::Pin(pin) => live(pin),
                 _ => None,
             })
-            .collect()
+            .collect();
+        if let Some(pin) = self.tracked {
+            pins.push(live(pin));
+        }
+        pins
     }
 
     pub(super) fn put_pins(&mut self, pins: &[Option<RPos>]) {
+        let placed = self.gfx.placements.len();
         for (p, new) in self.gfx.placements.values_mut().zip(pins) {
             if let Location::Pin(pin) = &mut p.location {
-                if pin.garbage {
-                    continue;
-                }
-                match new {
-                    Some(r) => {
-                        pin.y = r.y;
-                        pin.x = r.x as u16;
-                    }
-                    None => {
-                        pin.y = 0;
-                        pin.x = 0;
-                        pin.garbage = true;
-                    }
-                }
+                put_pin(pin, *new);
             }
+        }
+        if let (Some(pin), Some(new)) = (&mut self.tracked, pins.get(placed)) {
+            put_pin(pin, *new);
+        }
+    }
+}
+
+fn put_pin(pin: &mut Pin, new: Option<RPos>) {
+    if pin.garbage {
+        return;
+    }
+    match new {
+        Some(r) => {
+            pin.y = r.y;
+            pin.x = r.x as u16;
+        }
+        None => {
+            pin.y = 0;
+            pin.x = 0;
+            pin.garbage = true;
         }
     }
 }
