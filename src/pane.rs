@@ -4502,8 +4502,10 @@ mod tests {
         let cwd = private.join("cwd");
         std::fs::create_dir_all(&cwd).expect("create process cwd");
 
+        // exec: dash forks plain commands, which would leave `sleep` running
+        // with the test's output pipes after the kill below.
         let mut child = std::process::Command::new("/bin/sh")
-            .args(["-c", "sleep 30"])
+            .args(["-c", "exec sleep 30"])
             .current_dir(&cwd)
             .spawn()
             .expect("spawn process in cwd");
