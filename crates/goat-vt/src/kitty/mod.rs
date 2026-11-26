@@ -2,6 +2,7 @@
 //! Ghostty's terminal/kitty/graphics_*.zig. Storage is per screen; placement
 //! anchors are pins into the screen's rows.
 
+pub(crate) mod animation;
 pub(crate) mod command;
 mod diacritics;
 pub(crate) mod load;
@@ -97,8 +98,11 @@ pub(crate) struct Image {
     pub implicit_id: bool,
     pub placement_count: u32,
     pub generation: u64,
-    /// Payload fingerprint, computed when first needed.
+    /// Payload fingerprint of the displayed pixels, computed when first
+    /// needed and reset when they change.
     pub fingerprint: std::sync::OnceLock<u64>,
+    /// Set by the first animation command; replacing the image drops it.
+    pub animation: Option<Box<animation::Animation>>,
 }
 
 impl Default for Image {
@@ -116,13 +120,52 @@ impl Default for Image {
             placement_count: 0,
             generation: 0,
             fingerprint: std::sync::OnceLock::new(),
+            animation: None,
         }
     }
 }
 
 impl Image {
+    /// Bytes reserved against the storage limit: base data plus frames.
     pub(crate) fn storage_size(&self) -> usize {
-        self.data.len()
+        self.data.len() + self.animation.as_ref().map_or(0, |a| a.frame_bytes())
+    }
+
+    /// The displayed animation frame when it is not the root frame.
+    pub(crate) fn shown_frame(&self) -> Option<&[u8]> {
+        let anim = self.animation.as_ref()?;
+        let i = anim.current_index.checked_sub(1)?;
+        anim.frames.get(i as usize).map(|f| f.data.as_slice())
+    }
+
+    /// Pixels of 1-based frame `number`; frame 1 is the image data.
+    pub(crate) fn frame_data(&self, number: u32) -> Option<&[u8]> {
+        match number {
+            0 => None,
+            1 => self.data.bytes(),
+            n => self
+                .animation
+                .as_ref()?
+                .frames
+                .get(n as usize - 2)
+                .map(|f| f.data.as_slice()),
+        }
+    }
+
+    pub(crate) fn frame_data_mut(&mut self, number: u32) -> Option<&mut [u8]> {
+        match number {
+            0 => None,
+            1 => match &mut self.data {
+                ImageData::Complete(d) => Some(d.as_mut_slice()),
+                ImageData::NativeFile(_) => None,
+            },
+            n => self
+                .animation
+                .as_mut()?
+                .frames
+                .get_mut(n as usize - 2)
+                .map(|f| f.data.as_mut_slice()),
+        }
     }
 }
 
@@ -758,6 +801,136 @@ impl Storage {
         self.image_by_number(number).map(|i| i.id)
     }
 
+    /// The displayed pixels of `image_id` changed without re-adding it:
+    /// stamp a fresh generation so renderers replace what they hold.
+    pub(crate) fn mark_image_content_changed(&mut self, image_id: u32) {
+        self.mark_mutated();
+        if let Some(img) = self.images.get_mut(&image_id) {
+            img.generation = self.generation;
+            img.fingerprint = std::sync::OnceLock::new();
+        }
+    }
+
+    /// Read a retained native file into memory so animation commands can
+    /// edit it (Ghostty's materializeBacking).
+    pub(crate) fn materialize(&mut self, image_id: u32) -> Result<(), ImageError> {
+        let Some(img) = self.images.get_mut(&image_id) else {
+            return Ok(());
+        };
+        let ImageData::NativeFile(f) = &img.data else {
+            return Ok(());
+        };
+        let bytes = f.copy_rgba().map_err(|_| ImageError::InvalidData)?;
+        let before = img.data.len();
+        let after = bytes.len();
+        img.data = ImageData::Complete(bytes);
+        self.total_bytes = self.total_bytes - before + after;
+        self.mark_image_content_changed(image_id);
+        Ok(())
+    }
+
+    /// Convert an image's base data to RGBA in place; all animation
+    /// composition happens in RGBA.
+    pub(crate) fn convert_to_rgba(&mut self, image_id: u32) {
+        let Some(img) = self.images.get_mut(&image_id) else {
+            return;
+        };
+        if img.format == Format::Rgba {
+            return;
+        }
+        let Some(old) = img.data.bytes() else {
+            return;
+        };
+        let rgba = animation::rgba_from_format(img.format, old);
+        self.total_bytes = self.total_bytes - old.len() + rgba.len();
+        img.data = ImageData::Complete(rgba);
+        img.format = Format::Rgba;
+        self.mark_image_content_changed(image_id);
+    }
+
+    /// Reserve bytes for a new animation frame of `image_id`, evicting other
+    /// images if needed. The caller attaches the frame or releases the bytes.
+    pub(crate) fn reserve_animation_bytes(
+        &mut self,
+        image_id: u32,
+        bytes: usize,
+    ) -> Result<(), ImageError> {
+        if bytes > self.total_limit {
+            return Err(ImageError::OutOfMemory);
+        }
+        let total = self.total_bytes + bytes;
+        if total > self.total_limit {
+            let req = total - self.total_limit;
+            if req > self.total_limit || !self.evict_except(req, Some(image_id)) {
+                return Err(ImageError::OutOfMemory);
+            }
+        }
+        self.total_bytes += bytes;
+        Ok(())
+    }
+
+    /// Delete an animation frame (`d=f/F`). Without extra frames the
+    /// lowercase form does nothing and the uppercase form deletes the image
+    /// and its placements. The frame number is clamped to the last frame,
+    /// zero selects the root frame, and deleting the root promotes frame 2.
+    fn delete_animation_frame(
+        &mut self,
+        image_id: u32,
+        image_number: u32,
+        frame: u32,
+        delete: bool,
+    ) {
+        if image_id == 0 && image_number == 0 {
+            return;
+        }
+        let Some(id) = self.image_id_by_id_or_number(image_id, image_number) else {
+            return;
+        };
+        let Some(img) = self.images.get_mut(&id) else {
+            return;
+        };
+        let Some(anim) = img.animation.as_mut().filter(|a| !a.frames.is_empty()) else {
+            if delete {
+                self.remove_placements_by_image_id(id, &mut |_| {});
+                if let Some(img) = self.images.remove(&id) {
+                    self.total_bytes -= img.storage_size();
+                }
+            }
+            return;
+        };
+        let number = frame.min(anim.frame_count()).max(1);
+        let removed_idx = number.saturating_sub(2);
+        if number == 1 {
+            let promoted = anim.frames.remove(0);
+            anim.root_gap_ms = promoted.gap_ms;
+            let freed = img.data.len();
+            img.data = ImageData::Complete(promoted.data);
+            self.total_bytes -= freed;
+        } else {
+            let removed = anim.frames.remove(removed_idx as usize);
+            self.total_bytes -= removed.data.len();
+        }
+        let Some(anim) = self.images.get_mut(&id).and_then(|i| i.animation.as_mut()) else {
+            return;
+        };
+        let remaining = anim.frames.len() as u32;
+        if anim.current_index > remaining || removed_idx == anim.current_index {
+            anim.current_index = anim.current_index.min(remaining);
+            self.mark_image_content_changed(id);
+        } else {
+            if removed_idx < anim.current_index {
+                anim.current_index -= 1;
+            }
+            // Ghostty keeps the image generation here even when the shown
+            // frame changes (deleting the displayed frame 2 shows the root),
+            // so only the payload fingerprint is reset.
+            if let Some(img) = self.images.get_mut(&id) {
+                img.fingerprint = std::sync::OnceLock::new();
+            }
+            self.mark_mutated();
+        }
+    }
+
     pub(crate) fn delete_if_unused(&mut self, image_id: u32) {
         let Some(img) = self.images.get(&image_id) else {
             return;
@@ -982,19 +1155,8 @@ impl Storage {
             A::AnimationFrames {
                 image_id,
                 image_number,
-                ..
-            } => {
-                // Without animation frames, the uppercase form deletes the
-                // image itself.
-                if (image_id != 0 || image_number != 0) && delete {
-                    if let Some(id) = self.image_id_by_id_or_number(image_id, image_number) {
-                        self.remove_placements_by_image_id(id, &mut |_| {});
-                        if let Some(img) = self.images.remove(&id) {
-                            self.total_bytes -= img.storage_size();
-                        }
-                    }
-                }
-            }
+                frame,
+            } => self.delete_animation_frame(image_id, image_number, frame, delete),
         }
         self.remove_orphans(delete);
         if self.placements.len() != placements_before || self.images.len() != images_before {

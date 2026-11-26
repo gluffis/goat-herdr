@@ -2757,3 +2757,404 @@ fn tracked_row_is_erased_with_history_and_lost_on_reset() {
     terminal.write(b"\x1bc");
     assert_eq!(terminal.track_row(0), None);
 }
+
+/// Animation tests ported from Ghostty's graphics_exec.zig. Most start from
+/// a 1x1 RGB red image with id 1 ("/wAA" is FF0000); composition converts
+/// it to RGBA, so after the first frame command its data is FF0000FF.
+mod kitty_animation {
+    use super::*;
+
+    struct Kitty {
+        terminal: Terminal,
+        replies: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Kitty {
+        fn new() -> Kitty {
+            Kitty::with_image("a=t,f=24,s=1,v=1,i=1;/wAA")
+        }
+
+        fn with_image(upload: &str) -> Kitty {
+            let mut terminal = kitty_terminal(5, 5);
+            let replies = Arc::new(Mutex::new(Vec::new()));
+            let sink = replies.clone();
+            terminal
+                .set_write_pty_callback(move |bytes| sink.lock().unwrap().extend_from_slice(bytes))
+                .unwrap();
+            let mut k = Kitty { terminal, replies };
+            assert_eq!(k.cmd(upload), "\x1b_Gi=1;OK\x1b\\", "{upload}");
+            k
+        }
+
+        /// Run one APC command and return its reply ("" for none).
+        fn cmd(&mut self, body: &str) -> String {
+            self.replies.lock().unwrap().clear();
+            self.terminal
+                .write(format!("\x1b_G{body}\x1b\\").as_bytes());
+            String::from_utf8(self.replies.lock().unwrap().clone()).unwrap()
+        }
+
+        fn ok(&mut self, body: &str) {
+            let reply = self.cmd(body);
+            assert!(reply.ends_with(";OK\x1b\\"), "{body}: {reply:?}");
+        }
+
+        fn silent(&mut self, body: &str) {
+            assert_eq!(self.cmd(body), "", "{body}");
+        }
+
+        fn gfx(&self) -> &crate::kitty::Storage {
+            &self.terminal.t.screen().gfx
+        }
+
+        fn image(&self) -> &crate::kitty::Image {
+            self.gfx().images.get(&1).expect("image 1")
+        }
+
+        fn anim(&self) -> &crate::kitty::animation::Animation {
+            self.image().animation.as_deref().expect("animation state")
+        }
+
+        fn frame(&self, number: u32) -> Vec<u8> {
+            self.image().frame_data(number).expect("frame").to_vec()
+        }
+
+        /// The displayed pixels and fingerprint renderers receive.
+        fn shown(&self) -> (Vec<u8>, u64) {
+            let placements = self.terminal.kitty_image_placements().unwrap();
+            let p = placements.first().expect("a visible placement");
+            (p.data.clone(), p.data_fingerprint)
+        }
+    }
+
+    #[test]
+    fn new_frame_with_default_gap_responds_with_frame_number() {
+        let mut k = Kitty::new();
+        // A 1x1 RGB blue frame ("AAD/" is 0000FF).
+        assert_eq!(k.cmd("a=f,i=1,f=24,s=1,v=1;AAD/"), "\x1b_Gi=1,r=2;OK\x1b\\");
+        assert_eq!(k.image().format, crate::kitty::command::Format::Rgba);
+        assert_eq!(k.frame(1), [255, 0, 0, 255]);
+        assert_eq!(k.anim().frame_count(), 2);
+        assert_eq!(k.anim().root_gap_ms, 0);
+        assert_eq!(k.anim().frames[0].gap_ms, 40);
+        assert_eq!(k.frame(2), [0, 0, 255, 255]);
+        // The root frame is still the one shown.
+        assert!(k.image().shown_frame().is_none());
+        // Frame bytes count against the storage total.
+        assert_eq!(k.gfx().total_bytes, 8);
+    }
+
+    #[test]
+    fn frame_gap_normalization_on_create() {
+        let mut k = Kitty::new();
+        k.ok("a=f,i=1,f=24,s=1,v=1,z=100;AAD/");
+        k.ok("a=f,i=1,f=24,s=1,v=1,z=-5;AAD/");
+        assert_eq!(k.anim().frames[0].gap_ms, 100);
+        assert_eq!(k.anim().frames[1].gap_ms, 0);
+    }
+
+    #[test]
+    fn background_fill_and_offset_composition() {
+        let mut k = Kitty::with_image("a=t,f=24,s=2,v=1,i=1;////////");
+        // 1x1 white at x=1 over opaque red (Y is 0xRRGGBBAA).
+        k.ok("a=f,i=1,f=24,s=1,v=1,x=1,Y=4278190335;////");
+        assert_eq!(k.frame(2), [255, 0, 0, 255, 255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn create_from_base_frame_with_overwrite() {
+        let mut k = Kitty::new();
+        // Semi-transparent blue replaces the canvas pixel, alpha included.
+        k.ok("a=f,i=1,f=32,s=1,v=1,c=1,X=1;AAD/gA==");
+        assert_eq!(k.frame(2), [0, 0, 255, 128]);
+    }
+
+    #[test]
+    fn alpha_blend_composes_over_base_frame() {
+        let mut k = Kitty::new();
+        k.ok("a=f,i=1,f=32,s=1,v=1,c=1;AAD//w==");
+        k.ok("a=f,i=1,f=32,s=1,v=1,c=1;AAD/AA==");
+        assert_eq!(k.frame(2), [0, 0, 255, 255]);
+        assert_eq!(k.frame(3), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn edit_root_frame_bumps_generation() {
+        let mut k = Kitty::new();
+        let gen1 = k.image().generation;
+        assert_eq!(
+            k.cmd("a=f,i=1,f=24,s=1,v=1,r=1;AAD/"),
+            "\x1b_Gi=1,r=1;OK\x1b\\"
+        );
+        assert_eq!(k.frame(1), [0, 0, 255, 255]);
+        assert!(k.image().generation > gen1);
+    }
+
+    #[test]
+    fn edit_frame_gap_without_data_change() {
+        let mut k = Kitty::new();
+        k.ok("a=f,i=1,f=24,s=1,v=1,z=77;AAD/");
+        // z omitted on an edit keeps the gap (no 40 ms default).
+        k.ok("a=f,i=1,f=24,s=1,v=1,r=2;/wAA");
+        assert_eq!(k.anim().frames[0].gap_ms, 77);
+        k.ok("a=f,i=1,f=24,s=1,v=1,r=2,z=-1;/wAA");
+        assert_eq!(k.anim().frames[0].gap_ms, 0);
+    }
+
+    #[test]
+    fn frame_errors() {
+        let mut k = Kitty::new();
+        for (input, message) in [
+            ("a=f,i=9,f=24,s=1,v=1;AAD/", "ENOENT: image not found"),
+            (
+                "a=f,i=1,f=24,s=2,v=1;////////",
+                "EINVAL: frame dimensions exceed image",
+            ),
+            (
+                "a=f,i=1,f=24,s=1,v=1,c=5;AAD/",
+                "EINVAL: base frame not found",
+            ),
+            ("a=f,i=1,f=24,s=1,v=1;AA==", "ENODATA: insufficient data"),
+        ] {
+            let reply = k.cmd(input);
+            assert!(
+                reply.ends_with(&format!(";{message}\x1b\\")),
+                "{input}: {reply:?}"
+            );
+        }
+        // Without an image id or number the error reply has nothing to address.
+        k.silent("a=f,f=24,s=1,v=1;AAD/");
+        assert!(k
+            .image()
+            .animation
+            .as_ref()
+            .is_none_or(|a| a.frames.is_empty()));
+    }
+
+    #[test]
+    fn excess_frame_data_is_truncated() {
+        let mut k = Kitty::new();
+        k.ok("a=f,i=1,f=24,s=1,v=1;AAD/////");
+        assert_eq!(k.frame(2), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn chunked_frame_transmission() {
+        let mut k = Kitty::with_image("a=t,f=24,s=2,v=1,i=1;////////");
+        k.silent("a=f,i=1,f=24,s=2,v=1,z=60,m=1;/wAA");
+        assert!(k.gfx().loading.is_some());
+        assert_eq!(k.cmd("a=f,m=0;AAD/"), "\x1b_Gi=1,r=2;OK\x1b\\");
+        assert!(k.gfx().loading.is_none());
+        assert_eq!(k.anim().frames[0].gap_ms, 60);
+        assert_eq!(k.frame(2), [255, 0, 0, 255, 0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn chunked_frame_continuation_without_a_f() {
+        let mut k = Kitty::with_image("a=t,f=24,s=2,v=1,i=1;////////");
+        k.silent("a=f,i=1,f=24,s=2,v=1,m=1;/wAA");
+        // A bare continuation still finishes the frame, not a new image.
+        assert_eq!(k.cmd("m=0;AAD/"), "\x1b_Gi=1,r=2;OK\x1b\\");
+        assert_eq!(k.anim().frames.len(), 1);
+        assert_eq!(k.gfx().images.len(), 1);
+    }
+
+    #[test]
+    fn control_command_sets_gap_current_state_and_loops() {
+        let mut k = Kitty::new();
+        k.ok("a=f,i=1,f=24,s=1,v=1;AAD/");
+        let gen1 = k.image().generation;
+        k.silent("a=a,i=1,r=1,z=50,c=2,s=3,v=3");
+        let anim = k.anim();
+        assert_eq!(anim.root_gap_ms, 50);
+        assert_eq!(anim.current_index, 1);
+        assert_eq!(anim.state, crate::kitty::animation::State::Running);
+        assert_eq!(anim.max_loops, 2);
+        assert!(k.image().generation > gen1);
+        assert_eq!(k.image().shown_frame(), Some([0, 0, 255, 255].as_slice()));
+    }
+
+    #[test]
+    fn control_command_ignores_invalid_values() {
+        let mut k = Kitty::new();
+        k.silent("a=a,i=1,r=9,z=50,c=9,s=7");
+        let anim = k.anim();
+        assert_eq!(anim.root_gap_ms, 0);
+        assert_eq!(anim.current_index, 0);
+        assert_eq!(anim.state, crate::kitty::animation::State::Stopped);
+    }
+
+    #[test]
+    fn control_command_missing_image_responds_enoent() {
+        let mut k = Kitty::new();
+        assert_eq!(
+            k.cmd("a=a,i=9,s=3"),
+            "\x1b_Gi=9;ENOENT: image not found\x1b\\"
+        );
+    }
+
+    #[test]
+    fn control_negative_gap_makes_frame_gapless() {
+        let mut k = Kitty::new();
+        k.ok("a=f,i=1,f=24,s=1,v=1,z=30;AAD/");
+        k.silent("a=a,i=1,r=2,z=-1");
+        assert_eq!(k.anim().frames[0].gap_ms, 0);
+    }
+
+    #[test]
+    fn compose_frames() {
+        // Red then blue ("/wAAAAD/" is FF0000 0000FF).
+        let mut k = Kitty::with_image("a=t,f=24,s=2,v=1,i=1;/wAAAAD/");
+        k.ok("a=f,i=1,f=24,s=1,v=1;////");
+        // r is the source frame, c the destination, X/Y source offsets.
+        assert_eq!(
+            k.cmd("a=c,i=1,r=1,c=2,w=1,h=1,X=1,x=0"),
+            "\x1b_Gi=1;OK\x1b\\"
+        );
+        assert_eq!(k.frame(2), [0, 0, 255, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn compose_current_frame_bumps_generation() {
+        let mut k = Kitty::with_image("a=t,f=24,s=2,v=1,i=1;/wAAAAD/");
+        let gen1 = k.image().generation;
+        // Works without animation state: both frames are the root.
+        k.ok("a=c,i=1,r=1,c=1,w=1,h=1,x=1");
+        assert!(k.image().generation > gen1);
+        assert_eq!(k.frame(1), [255, 0, 0, 255, 255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn compose_errors() {
+        let mut k = Kitty::new();
+        for (input, message) in [
+            ("a=c,i=9,r=1,c=1", "ENOENT: image not found"),
+            ("a=c,i=1,r=2,c=1", "ENOENT: source frame not found"),
+            ("a=c,i=1,r=1,c=2", "ENOENT: destination frame not found"),
+            (
+                "a=c,i=1,r=1,c=1,x=1",
+                "EINVAL: destination rectangle out of bounds",
+            ),
+            (
+                "a=c,i=1,r=1,c=1,X=1",
+                "EINVAL: source rectangle out of bounds",
+            ),
+            (
+                "a=c,i=1,r=1,c=1",
+                "EINVAL: source and destination rectangles overlap",
+            ),
+        ] {
+            let reply = k.cmd(input);
+            assert!(
+                reply.ends_with(&format!(";{message}\x1b\\")),
+                "{input}: {reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn delete_frame_promotes_root_and_clamps() {
+        let mut k = Kitty::new();
+        k.ok("a=f,i=1,f=24,s=1,v=1,z=10;AAD/");
+        k.ok("a=f,i=1,f=24,s=1,v=1,z=20;////");
+        let total = k.gfx().total_bytes;
+        // r omitted selects the root: frame 2 becomes the root, gap included.
+        k.silent("a=d,d=f,i=1");
+        assert_eq!(k.anim().frame_count(), 2);
+        assert_eq!(k.anim().root_gap_ms, 10);
+        assert_eq!(k.frame(1), [0, 0, 255, 255]);
+        assert_eq!(k.gfx().total_bytes, total - 4);
+        // Past the end clamps to the last frame.
+        k.silent("a=d,d=f,i=1,r=9");
+        assert_eq!(k.anim().frame_count(), 1);
+        assert_eq!(k.gfx().total_bytes, total - 8);
+        // One frame left: d=f does nothing and the image survives.
+        k.silent("a=d,d=f,i=1");
+        assert!(k.gfx().images.contains_key(&1));
+    }
+
+    #[test]
+    fn uppercase_frame_delete_removes_non_animated_image() {
+        let mut k = Kitty::with_image("a=T,f=24,s=1,v=1,i=1,C=1;/wAA");
+        assert_eq!(k.gfx().placements.len(), 1);
+        k.silent("a=d,d=F,i=1");
+        assert!(k.gfx().images.is_empty());
+        assert!(k.gfx().placements.is_empty());
+        assert_eq!(k.gfx().total_bytes, 0);
+    }
+
+    #[test]
+    fn deleting_current_frame_refreshes_display() {
+        let mut k = Kitty::new();
+        k.ok("a=f,i=1,f=24,s=1,v=1;AAD/");
+        k.ok("a=f,i=1,f=24,s=1,v=1;////");
+        k.silent("a=a,i=1,c=3");
+        assert_eq!(k.anim().current_index, 2);
+        let gen1 = k.image().generation;
+        k.silent("a=d,d=f,i=1,r=3");
+        assert_eq!(k.anim().current_index, 1);
+        assert!(k.image().generation > gen1);
+        assert_eq!(k.image().shown_frame(), Some([0, 0, 255, 255].as_slice()));
+    }
+
+    #[test]
+    fn retransmitting_base_image_resets_animation() {
+        let mut k = Kitty::new();
+        k.ok("a=f,i=1,f=24,s=1,v=1;AAD/");
+        assert_eq!(k.gfx().total_bytes, 8);
+        k.ok("a=t,f=24,s=1,v=1,i=1;/wAA");
+        assert!(k.image().animation.is_none());
+        assert_eq!(k.gfx().total_bytes, 3);
+    }
+
+    #[test]
+    fn frame_load_fails_when_the_image_changes_mid_transmission() {
+        let mut k = Kitty::with_image("a=t,f=24,s=2,v=1,i=1;////////");
+        k.ok("a=f,i=1,f=24,s=1,v=1;////");
+        k.silent("a=f,i=1,f=24,s=2,v=1,m=1;/wAA");
+        // Showing another frame stamps a new image generation.
+        k.silent("a=a,i=1,c=2");
+        assert_eq!(
+            k.cmd("a=f,m=0;AAD/"),
+            "\x1b_Gi=1;ENOENT: image not found\x1b\\"
+        );
+        assert_eq!(k.anim().frames.len(), 1);
+    }
+
+    #[test]
+    fn new_frames_evict_other_images_when_storage_is_full() {
+        let mut k = Kitty::new();
+        let alt = k.terminal.t.alt as usize;
+        k.terminal.t.scr[alt].gfx.set_limit(8);
+        k.ok("a=t,f=24,s=1,v=1,i=2;/wAA");
+        // Image 1 converts to 4 bytes; its frame needs 4 more, so image 2
+        // has to go.
+        k.ok("a=f,i=1,f=24,s=1,v=1;AAD/");
+        assert!(!k.gfx().images.contains_key(&2));
+        assert_eq!(k.gfx().total_bytes, 8);
+        // Nothing left to evict: the frame does not fit.
+        let reply = k.cmd("a=f,i=1,f=24,s=1,v=1;AAD/");
+        assert_eq!(
+            reply,
+            "\x1b_Gi=1,r=3;ENOSPC: animation frame storage full\x1b\\"
+        );
+    }
+
+    #[test]
+    fn renderers_get_the_client_selected_frame() {
+        let mut k = Kitty::with_image("a=T,f=24,s=1,v=1,i=1,C=1;/wAA");
+        k.ok("a=f,i=1,f=24,s=1,v=1;AAD/");
+        let (root, root_fp) = k.shown();
+        assert_eq!(root, [255, 0, 0, 255]);
+        k.silent("a=a,i=1,c=2");
+        let (frame, frame_fp) = k.shown();
+        assert_eq!(frame, [0, 0, 255, 255]);
+        assert_ne!(frame_fp, root_fp);
+        k.silent("a=a,i=1,c=1");
+        assert_eq!(k.shown(), (root, root_fp));
+        // Deleting the shown frame 2 falls back to the root.
+        k.silent("a=a,i=1,c=2");
+        k.silent("a=d,d=f,i=1,r=2");
+        assert_eq!(k.shown().1, root_fp);
+    }
+}

@@ -57,7 +57,6 @@ Things upstream herdr supports that this build skipped or simplified.
 
 Upstream features deferred for now:
 
-- [ ] **Kitty graphics animation.** Animation frames and controls (`a=f`, `a=a`, `a=c`) are ignored, and frame deletes (`d=f`) only delete whole images. Still images, placements, Unicode placeholders, and file media work.
 - [ ] **tmux control mode.** The DCS tmux protocol is not parsed.
 
 **Tests changed for this build**

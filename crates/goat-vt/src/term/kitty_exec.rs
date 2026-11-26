@@ -4,7 +4,7 @@
 use super::{Apc, RPos, Screen, Term};
 use crate::kitty::command::{self, Command, Control, Quiet, Response};
 use crate::kitty::load::LoadingImage;
-use crate::kitty::{Geom, ImageError, Location, Metrics, Pin, Placement, Storage};
+use crate::kitty::{Geom, ImageData, ImageError, Location, Metrics, Pin, Placement, Storage};
 
 /// Ghostty's default kitty APC payload limit.
 pub(crate) const KITTY_APC_MAX_DEFAULT: usize = 65 * 1024 * 1024;
@@ -178,19 +178,22 @@ impl Term {
                 self.gfx().delete(&g, (c.x, c.y), &d);
                 Some(Response::default())
             }
-            Control::Transmit(_) | Control::TransmitAndDisplay(..) => {
+            Control::Transmit(_)
+            | Control::TransmitAndDisplay(..)
+            | Control::TransmitAnimationFrame(_) => {
                 if let Some(loading) = self.gfx().loading.as_mut() {
                     match cmd.quiet {
                         Quiet::No => quiet = loading.quiet,
                         q => loading.quiet = q,
                     }
                 }
-                Some(self.kitty_transmit(cmd))
+                Some(match cmd.control {
+                    Control::TransmitAnimationFrame(_) => self.kitty_transmit_frame(cmd),
+                    _ => self.kitty_transmit(cmd),
+                })
             }
-            // Animation is not implemented yet.
-            Control::TransmitAnimationFrame(_)
-            | Control::Animate(_)
-            | Control::ComposeAnimation(_) => None,
+            Control::Animate(a) => Some(self.kitty_control_animation(a)),
+            Control::ComposeAnimation(c) => Some(self.kitty_compose_animation(c)),
         };
         let resp = resp?;
         if !resp.ok() {
@@ -232,6 +235,16 @@ impl Term {
         let Some(t) = cmd.transmission() else {
             return Response::default();
         };
+        // A chunk continues the load in progress the way it started, so it
+        // belongs to an animation frame load even without a=f.
+        if self
+            .gfx()
+            .loading
+            .as_ref()
+            .is_some_and(|l| l.frame.is_some())
+        {
+            return self.kitty_transmit_frame(cmd);
+        }
         let mut result = match &self.gfx().loading {
             Some(l) => l.response.clone(),
             None => Response::new(t.image_id, t.image_number, t.placement_id),
@@ -323,6 +336,355 @@ impl Term {
         };
         self.gfx().add_image(img)?;
         Ok(l)
+    }
+
+    /// Transmit animation frame data (`a=f`): loaded like image data, with
+    /// chunking and every medium, then composed into a frame of an existing
+    /// image.
+    fn kitty_transmit_frame(&mut self, cmd: &Command) -> Response {
+        if let Some(loading) = self.gfx().loading.as_mut() {
+            // The first frame is the image itself.
+            if loading.frame.is_none() {
+                return self.kitty_transmit(cmd);
+            }
+            let mut result = loading.response.clone();
+            if let Err(e) = loading.add_data(&cmd.data) {
+                result.message = e.message();
+                return result;
+            }
+            if cmd.transmission().is_some_and(|t| t.more_chunks) {
+                return Response::default();
+            }
+            let Some(mut loading) = self.gfx().loading.take() else {
+                return result;
+            };
+            return self.kitty_complete_frame(&mut loading);
+        }
+        let Control::TransmitAnimationFrame(f) = cmd.control else {
+            return Response::default();
+        };
+        let t = f.transmission;
+        let mut result = Response::new(t.image_id, t.image_number, t.placement_id);
+        // Errors echo the client's frame number; success the resolved one.
+        result.frame = f.edit_frame;
+        if t.image_id == 0 && t.image_number == 0 {
+            result.message = "EINVAL: image ID or number required";
+            return result;
+        }
+        let Some(id) = self
+            .gfx()
+            .image_id_by_id_or_number(t.image_id, t.image_number)
+        else {
+            result.message = "ENOENT: image not found";
+            return result;
+        };
+        if let Err(e) = self.gfx().materialize(id) {
+            result.message = e.message();
+            return result;
+        }
+        result.id = id;
+        let limits = self.gfx().limits.clone();
+        let mut loading = match LoadingImage::init(cmd, &limits) {
+            Ok(l) => l,
+            Err(e) => {
+                result.message = e.message();
+                return result;
+            }
+        };
+        let image_generation = self.gfx().images.get(&id).map_or(0, |i| i.generation);
+        loading.frame = Some(crate::kitty::load::FrameContext {
+            cmd: f,
+            image_generation,
+        });
+        loading.response.id = id;
+        if t.more_chunks {
+            self.gfx().loading = Some(Box::new(loading));
+            return Response::default();
+        }
+        self.kitty_complete_frame(&mut loading)
+    }
+
+    /// Validate a fully loaded frame against its image and compose it.
+    fn kitty_complete_frame(&mut self, loading: &mut LoadingImage) -> Response {
+        use crate::kitty::animation::{self, Frame};
+        let mut result = loading.response.clone();
+        let Some(ctx) = loading.frame else {
+            return result;
+        };
+        let f = ctx.cmd;
+        let gfx = self.gfx();
+        // The image may have been deleted, evicted or replaced meanwhile.
+        let Some(id) = gfx.image_id_by_id_or_number(loading.image.id, loading.image.number) else {
+            result.message = "ENOENT: image not found";
+            return result;
+        };
+        let Some(img) = gfx.images.get(&id) else {
+            result.message = "ENOENT: image not found";
+            return result;
+        };
+        if img.generation != ctx.image_generation {
+            result.message = "ENOENT: image not found";
+            return result;
+        }
+        if img.data.bytes().is_none() {
+            result.message = "EINVAL: image data incomplete";
+            return result;
+        }
+        let frame_img = match loading.complete() {
+            Ok(i) => i,
+            Err(e) => {
+                result.message = e.message();
+                return result;
+            }
+        };
+        let (width, height) = (img.width, img.height);
+        if frame_img.width > width || frame_img.height > height {
+            result.message = "EINVAL: frame dimensions exceed image";
+            return result;
+        }
+        let src = match &frame_img.data {
+            ImageData::Complete(d) => animation::rgba_from_format(frame_img.format, d),
+            ImageData::NativeFile(_) => {
+                result.message = "EINVAL: invalid data";
+                return result;
+            }
+        };
+        gfx.convert_to_rgba(id);
+        let Some(img) = gfx.images.get_mut(&id) else {
+            result.message = "ENOENT: image not found";
+            return result;
+        };
+        let anim = img.animation.get_or_insert_with(Box::default);
+        let count = anim.frame_count();
+        let number = if f.edit_frame == 0 || f.edit_frame > count + 1 {
+            count + 1
+        } else {
+            f.edit_frame
+        };
+        result.frame = number;
+        let compose = |dst: &mut [u8]| {
+            animation::compose_rect(
+                dst,
+                width,
+                height,
+                &src,
+                frame_img.width,
+                frame_img.height,
+                f.x,
+                f.y,
+                f.composition,
+            )
+        };
+        if number == count + 1 {
+            let gap = match f.gap_ms {
+                g if g > 0 => g as u32,
+                g if g < 0 => 0,
+                _ => animation::DEFAULT_GAP_MS,
+            };
+            let base = match f.create_frame {
+                0 => None,
+                n => match img.frame_data(n) {
+                    Some(d) => Some(d.to_vec()),
+                    None => {
+                        result.message = "EINVAL: base frame not found";
+                        return result;
+                    }
+                },
+            };
+            let frame_len = width as usize * height as usize * 4;
+            if gfx.reserve_animation_bytes(id, frame_len).is_err() {
+                result.message = "ENOSPC: animation frame storage full";
+                return result;
+            }
+            let mut canvas = base.unwrap_or_else(|| {
+                let mut c = vec![0; frame_len];
+                animation::fill_background(&mut c, f.background);
+                c
+            });
+            compose(&mut canvas);
+            let Some(anim) = gfx.images.get_mut(&id).and_then(|i| i.animation.as_mut()) else {
+                gfx.total_bytes -= frame_len;
+                result.message = "ENOENT: image not found";
+                return result;
+            };
+            anim.frames.push(Frame {
+                data: canvas,
+                gap_ms: gap,
+            });
+            // Playback reaches the new frame later; the shown one is unchanged.
+            gfx.mark_mutated();
+        } else {
+            if f.gap_ms != 0 {
+                anim.set_gap_at(number - 1, f.gap_ms.max(0) as u32);
+            }
+            let shown = number - 1 == anim.current_index;
+            if let Some(dst) = img.frame_data_mut(number) {
+                compose(dst);
+            }
+            if shown {
+                gfx.mark_image_content_changed(id);
+            } else {
+                gfx.mark_mutated();
+            }
+        }
+        result
+    }
+
+    /// Control animation playback (`a=a`). Success never responds; invalid
+    /// values are ignored like Kitty.
+    fn kitty_control_animation(&mut self, a: &command::AnimationControl) -> Response {
+        use crate::kitty::animation::State;
+        let mut result = Response::new(a.image_id, a.image_number, a.placement_id);
+        if a.image_id == 0 && a.image_number == 0 {
+            result.message = "EINVAL: image ID or number required";
+            return result;
+        }
+        let gfx = self.gfx();
+        let Some(id) = gfx.image_id_by_id_or_number(a.image_id, a.image_number) else {
+            result.message = "ENOENT: image not found";
+            return result;
+        };
+        if let Err(e) = gfx.materialize(id) {
+            result.message = e.message();
+            return result;
+        }
+        let Some(img) = gfx.images.get_mut(&id) else {
+            return Response::default();
+        };
+        let anim = img.animation.get_or_insert_with(Box::default);
+        let count = anim.frame_count();
+        let mut mutated = false;
+        let mut shown_changed = false;
+        if a.frame != 0 && a.frame <= count && a.gap_ms != 0 {
+            anim.set_gap_at(a.frame - 1, a.gap_ms.max(0) as u32);
+            mutated = true;
+        }
+        if a.current_frame != 0
+            && a.current_frame <= count
+            && a.current_frame - 1 != anim.current_index
+        {
+            anim.current_index = a.current_frame - 1;
+            shown_changed = true;
+        }
+        let state = match a.action {
+            command::AnimationAction::Invalid => None,
+            command::AnimationAction::Stop => Some(State::Stopped),
+            command::AnimationAction::RunWait => Some(State::Loading),
+            command::AnimationAction::Run => Some(State::Running),
+        };
+        if let Some(state) = state {
+            anim.state = state;
+            mutated = true;
+        }
+        if a.loops != 0 {
+            anim.max_loops = a.loops - 1;
+            mutated = true;
+        }
+        if shown_changed {
+            gfx.mark_image_content_changed(id);
+        }
+        if mutated {
+            gfx.mark_mutated();
+        }
+        Response::default()
+    }
+
+    /// Compose a rectangle of one frame onto another (`a=c`). Frame 1 always
+    /// exists, so this works on images without animation state too.
+    fn kitty_compose_animation(&mut self, c: &command::AnimationFrameComposition) -> Response {
+        use crate::kitty::animation::{self, CanvasRect};
+        let mut result = Response::new(c.image_id, c.image_number, c.placement_id);
+        if c.image_id == 0 && c.image_number == 0 {
+            result.message = "EINVAL: image ID or number required";
+            return result;
+        }
+        let gfx = self.gfx();
+        let Some(id) = gfx.image_id_by_id_or_number(c.image_id, c.image_number) else {
+            result.message = "ENOENT: image not found";
+            return result;
+        };
+        if let Err(e) = gfx.materialize(id) {
+            result.message = e.message();
+            return result;
+        }
+        result.id = id;
+        let Some(img) = gfx.images.get(&id) else {
+            result.message = "ENOENT: image not found";
+            return result;
+        };
+        if img.data.bytes().is_none() {
+            result.message = "EINVAL: image data incomplete";
+            return result;
+        }
+        // r is the source frame and c the destination (the spec's table has
+        // them backwards).
+        if img.frame_data(c.source_frame).is_none() {
+            result.message = "ENOENT: source frame not found";
+            return result;
+        }
+        if img.frame_data(c.dest_frame).is_none() {
+            result.message = "ENOENT: destination frame not found";
+            return result;
+        }
+        // Out-of-bounds rectangles are errors here, unlike a=f which clips.
+        let (iw, ih) = (img.width as u64, img.height as u64);
+        let width = if c.width > 0 { c.width as u64 } else { iw };
+        let height = if c.height > 0 { c.height as u64 } else { ih };
+        if c.x as u64 + width > iw || c.y as u64 + height > ih {
+            result.message = "EINVAL: destination rectangle out of bounds";
+            return result;
+        }
+        if c.left_edge as u64 + width > iw || c.top_edge as u64 + height > ih {
+            result.message = "EINVAL: source rectangle out of bounds";
+            return result;
+        }
+        if c.source_frame == c.dest_frame {
+            let overlaps = |a: u32, b: u32| (a.max(b) as u64) < a.min(b) as u64 + width;
+            let y_overlaps = (c.top_edge.max(c.y) as u64) < c.top_edge.min(c.y) as u64 + height;
+            if overlaps(c.left_edge, c.x) && y_overlaps {
+                result.message = "EINVAL: source and destination rectangles overlap";
+                return result;
+            }
+        }
+        gfx.convert_to_rgba(id);
+        let Some(img) = gfx.images.get_mut(&id) else {
+            return result;
+        };
+        let canvas_width = img.width;
+        let (width, height) = (width as u32, height as u32);
+        let src = img.frame_data(c.source_frame).map(|d| {
+            animation::copy_canvas_rect(
+                d,
+                canvas_width,
+                CanvasRect {
+                    x: c.left_edge,
+                    y: c.top_edge,
+                    width,
+                    height,
+                },
+            )
+        });
+        if let (Some(src), Some(dst)) = (src, img.frame_data_mut(c.dest_frame)) {
+            animation::compose_canvas_rect(
+                dst,
+                canvas_width,
+                &src,
+                CanvasRect {
+                    x: c.x,
+                    y: c.y,
+                    width,
+                    height,
+                },
+                c.composition,
+            );
+        }
+        let current = img.animation.as_ref().map_or(0, |a| a.current_index);
+        if c.dest_frame - 1 == current {
+            gfx.mark_image_content_changed(id);
+        } else {
+            gfx.mark_mutated();
+        }
+        result
     }
 
     fn kitty_display(&mut self, d: command::Display) -> Response {

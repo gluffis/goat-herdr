@@ -43,12 +43,14 @@ pub(crate) fn known_fingerprint(image: &Image) -> Option<u64> {
 }
 
 fn image_fingerprint(image: &Image) -> u64 {
-    match &image.data {
-        ImageData::NativeFile(f) => f.fingerprint(),
-        ImageData::Complete(d) => *image
-            .fingerprint
-            .get_or_init(|| fingerprint(d, image.width, image.height, api_format(image))),
-    }
+    let shown = match (image.shown_frame(), &image.data) {
+        (Some(frame), _) => frame,
+        (None, ImageData::NativeFile(f)) => return f.fingerprint(),
+        (None, ImageData::Complete(d)) => d,
+    };
+    *image
+        .fingerprint
+        .get_or_init(|| fingerprint(shown, image.width, image.height, api_format(image)))
 }
 
 type Payload = (KittyImageDescriptor, Vec<u8>, Option<Arc<OwnedExport>>);
@@ -71,15 +73,16 @@ where
         } else {
             api_format(image)
         },
-        data_len: image.data.len(),
+        data_len: image.shown_frame().map_or(image.data.len(), <[u8]>::len),
         data_fingerprint: image_fingerprint(image),
         source_file: source.is_some(),
     };
     let data = if needs_data(descriptor) {
-        match (&source, &image.data) {
-            (Some(s), _) => s.copy_rgba().ok()?,
-            (None, ImageData::Complete(d)) => d.clone(),
-            (None, ImageData::NativeFile(_)) => Vec::new(),
+        match (&source, image.shown_frame(), &image.data) {
+            (Some(s), ..) => s.copy_rgba().ok()?,
+            (None, Some(frame), _) => frame.to_vec(),
+            (None, None, ImageData::Complete(d)) => d.clone(),
+            (None, None, ImageData::NativeFile(_)) => Vec::new(),
         }
     } else {
         Vec::new()
