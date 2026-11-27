@@ -1,3 +1,4 @@
+use crate::worktree::sanitize_path;
 use std::path::PathBuf;
 
 use crate::api::schema::{
@@ -55,12 +56,22 @@ impl App {
                 None => self.workspace_creation_source(),
             }
         };
-        let cwd = params.cwd.map(PathBuf::from).unwrap_or_else(|| {
-            source_workspace_index.map_or_else(
-                || self.resolve_new_terminal_cwd(None),
-                |index| self.resolved_new_workspace_cwd_from(index),
-            )
-        });
+        let cwd = params
+            .cwd
+            .map(|cwd| {
+                let path = PathBuf::from(cwd);
+                // Sanitize the cwd to prevent path traversal attacks
+                sanitize_path(&path, &self.state.worktree_directory).unwrap_or_else(|| {
+                    // If sanitization fails, fall back to worktree directory
+                    self.state.worktree_directory.clone()
+                })
+            })
+            .unwrap_or_else(|| {
+                source_workspace_index.map_or_else(
+                    || self.resolve_new_terminal_cwd(None),
+                    |index| self.resolved_new_workspace_cwd_from(index),
+                )
+            });
         let extra_env = match super::env::normalize_launch_env(params.env) {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
