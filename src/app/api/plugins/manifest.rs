@@ -565,6 +565,98 @@ fn platform_name(p: PluginPlatform) -> &'static str {
     }
 }
 
+/// Validates that a program name is safe to execute.
+///
+/// Rejects:
+/// - Empty strings
+/// - Paths containing separators (`/` or `\`)
+/// - Path traversal attempts (`..`)
+/// - Relative path indicators (`./`, `../`)
+/// - Shell metacharacters that could lead to command injection
+fn validate_program_name(program: &str) -> Result<(), (&'static str, String)> {
+    if program.is_empty() {
+        return Err((
+            "invalid_plugin_command",
+            "program name must not be empty".to_string(),
+        ));
+    }
+
+    // Check for relative path indicators (check before path traversal)
+    if program.starts_with("./") || program.starts_with("../") {
+        return Err((
+            "invalid_plugin_command",
+            "program name must not be a relative path".to_string(),
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    if program.starts_with(".\\") || program.starts_with("..\\") {
+        return Err((
+            "invalid_plugin_command",
+            "program name must not be a relative path".to_string(),
+        ));
+    }
+
+    // Check for path traversal attempts (check before path separators)
+    if program.contains("..") {
+        return Err((
+            "invalid_plugin_command",
+            "program name must not contain path traversal (..)".to_string(),
+        ));
+    }
+
+    // Check for path separators (indicates file path, not just a program name)
+    if program.contains('/') {
+        return Err((
+            "invalid_plugin_command",
+            "program name must not contain path separators (/)".to_string(),
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    if program.contains('\\') {
+        return Err((
+            "invalid_plugin_command",
+            "program name must not contain path separators (\\)".to_string(),
+        ));
+    }
+
+    // Check for command substitution patterns like $(...) (before dangerous chars)
+    if program.contains("$(") || program.contains("$( ") {
+        return Err((
+            "invalid_plugin_command",
+            "program name must not contain command substitution ($(...))".to_string(),
+        ));
+    }
+
+    #[cfg(unix)]
+    if program.contains('`') {
+        return Err((
+            "invalid_plugin_command",
+            "program name must not contain backtick command substitution".to_string(),
+        ));
+    }
+
+    // Check for shell metacharacters that could lead to command injection
+    // These characters can be used to chain commands or inject code
+    // '$' is included here to catch standalone shell variable expansion like $HOME, ${VAR}
+    // '`' is caught earlier by the backtick check above
+    let dangerous_chars = [';', '|', '&', '(', ')', '{', '}', '<', '>', '*', '?', '$'];
+    for c in dangerous_chars {
+        if program.contains(c) {
+            return Err((
+                "invalid_plugin_command",
+                format!(
+                    "program name must not contain dangerous shell character: {}",
+                    c
+                ),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 fn normalize_command(command: Vec<String>) -> Result<Vec<String>, (&'static str, String)> {
     if command.is_empty() || command.iter().any(|arg| arg.is_empty()) {
         return Err((
@@ -572,6 +664,14 @@ fn normalize_command(command: Vec<String>) -> Result<Vec<String>, (&'static str,
             "command must contain non-empty argv strings".to_string(),
         ));
     }
+
+    // Validate the program name (first argument)
+    let program = command.first().ok_or((
+        "invalid_plugin_command",
+        "command must contain a program name".to_string(),
+    ))?;
+    validate_program_name(program)?;
+
     Ok(command)
 }
 
@@ -614,4 +714,124 @@ fn normalize_local_identifier(value: &str, max_chars: usize) -> Option<String> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-')))
     .then(|| value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_program_name_valid_simple() {
+        assert_eq!(validate_program_name("ls"), Ok(()));
+        assert_eq!(validate_program_name("cat"), Ok(()));
+        assert_eq!(validate_program_name("echo"), Ok(()));
+        assert_eq!(validate_program_name("node"), Ok(()));
+        assert_eq!(validate_program_name("python3"), Ok(()));
+        assert_eq!(validate_program_name("my-plugin"), Ok(()));
+        assert_eq!(validate_program_name("my_plugin"), Ok(()));
+        assert_eq!(validate_program_name("my.plugin"), Ok(()));
+    }
+
+    #[test]
+    fn test_validate_program_name_empty() {
+        let result = validate_program_name("");
+        assert!(result.is_err());
+        assert_eq!(result.unwrap_err().0, "invalid_plugin_command");
+    }
+
+    #[test]
+    fn test_validate_program_name_with_path_separator() {
+        let result = validate_program_name("/bin/ls");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().1.contains("path separators"));
+
+        let result = validate_program_name("./ls");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().1.contains("relative path"));
+
+        let result = validate_program_name("../bin/ls");
+        assert!(result.is_err());
+        let err_msg = result.unwrap_err().1;
+        assert!(err_msg.contains("relative path") || err_msg.contains("path traversal"));
+    }
+
+    #[test]
+    fn test_validate_program_name_with_path_traversal() {
+        // Path traversal via relative path (../) is caught first
+        let result = validate_program_name("../../../etc/passwd");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().1.contains("relative path"));
+    }
+
+    #[test]
+    fn test_validate_program_name_with_shell_metacharacters() {
+        let result = validate_program_name("ls; rm -rf tmp");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().1.contains("dangerous shell character"));
+
+        let result = validate_program_name("cat | grep foo");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().1.contains("dangerous shell character"));
+
+        let result = validate_program_name("cmd && other");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().1.contains("dangerous shell character"));
+    }
+
+    #[test]
+    fn test_validate_program_name_with_dollar_sign() {
+        // $HOME triggers dangerous shell character check because $ is in dangerous_chars
+        // Note: $(...) command substitution check happens before dangerous chars,
+        // so "cmd $(malicious)" would be caught by the $( check, but $HOME alone is caught by dangerous chars
+        let result = validate_program_name("$HOME");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().1.contains("dangerous shell character"));
+
+        let result = validate_program_name("cmd $(malicious)");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().1.contains("command substitution"));
+    }
+
+    #[test]
+    fn test_validate_program_name_with_parens() {
+        let result = validate_program_name("cmd (arg)");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().1.contains("dangerous shell character"));
+    }
+
+    #[test]
+    fn test_validate_program_name_with_asterisk() {
+        let result = validate_program_name("*.txt");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().1.contains("dangerous shell character"));
+    }
+
+    #[test]
+    fn test_normalize_command_valid() {
+        let result = normalize_command(vec!["ls".to_string(), "-la".to_string()]);
+        assert!(result.is_ok());
+
+        let result = normalize_command(vec!["echo".to_string(), "hello world".to_string()]);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_normalize_command_empty() {
+        let result = normalize_command(vec![]);
+        assert!(result.is_err());
+        assert_eq!(result.unwrap_err().0, "invalid_plugin_command");
+    }
+
+    #[test]
+    fn test_normalize_command_with_empty_arg() {
+        let result = normalize_command(vec!["ls".to_string(), "".to_string()]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_normalize_command_invalid_program() {
+        let result = normalize_command(vec!["../../../etc/passwd".to_string()]);
+        assert!(result.is_err());
+        assert_eq!(result.unwrap_err().0, "invalid_plugin_command");
+    }
 }
