@@ -738,7 +738,27 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         platform::begin_cli_output();
-        println!("{BIN_NAME} {}", crate::build_info::version());
+        println!(
+            "\
+\x1b[38;5;214m
+      |\\      _,,,---,,_
+      /,.-\";-._\\       /\\
+     / \"-._  /  /\\    /  \\
+    \"-.   \\/\\  | |   |   |
+       \"-.  \\ | |   |   |
+          \\ \\| |   |   |
+           \\ \\ |   |   |
+            \\ \\|   |   |
+             \\ |   |   |
+              \\|   |   |
+               |   |   |
+               |   |   |
+               |___|___|
+\x1b[0m
+{} {}",
+            BIN_NAME,
+            crate::build_info::version()
+        );
         return Ok(());
     }
 
