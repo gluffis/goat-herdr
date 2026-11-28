@@ -35,7 +35,8 @@ jobs:
           set -euo pipefail
           pkg="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           semver='^v[0-9]+\.[0-9]+\.[0-9]+$'
-          latest="$(git tag -l 'v*' | grep -E "$semver" | sed 's/^v//' | sort -V | tail -1)"
+          # grep exits 1 when there are no release tags yet; that is not an error.
+          latest="$(git tag -l 'v*' | { grep -E "$semver" || true; } | sed 's/^v//' | sort -V | tail -1)"
           latest="${latest:-0.0.0}"
           head_tag="$(git tag --points-at HEAD | grep -E "$semver" | sort -V | tail -1 || true)"
 
