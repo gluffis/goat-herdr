@@ -3,9 +3,11 @@
 #
 # Run on the Debian machine you are packaging for (amd64 or arm64):
 #   packaging/debian/build-deb.sh            # builds release binary, then .deb
-#   SKIP_BUILD=1 packaging/debian/build-deb.sh   # reuse target/release/goat-herdr
+#   SKIP_BUILD=1 packaging/debian/build-deb.sh   # reuse the existing release binary
 #
 # Optional environment:
+#   CARGO_TARGET_DIR  Cargo build directory (default target); the .deb is
+#                     still written to target/debian in the repository
 #   DEB_REVISION    Debian revision (default 1)
 #   DEB_MAINTAINER  "Name <email>" (default: git user.name/user.email)
 #
@@ -30,7 +32,7 @@ pkg="goat-herdr_${version}-${revision}_${arch}"
 if [ -z "${SKIP_BUILD:-}" ]; then
     cargo build --release --locked
 fi
-bin="target/release/goat-herdr"
+bin="${CARGO_TARGET_DIR:-target}/release/goat-herdr"
 [ -x "$bin" ] || { echo "no release binary at $bin" >&2; exit 1; }
 
 stage="target/debian/$pkg"
