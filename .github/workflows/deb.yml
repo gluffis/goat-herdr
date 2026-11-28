@@ -1,0 +1,46 @@
+name: debian package
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: ["ci/**"]
+
+concurrency:
+  group: deb-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deb:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner info
+        run: |
+          echo "runner: $RUNNER_NAME ($(uname -srm))"
+          . /etc/os-release && echo "os: $PRETTY_NAME"
+          for t in cargo rustc dpkg-deb dpkg objdump gzip; do
+            command -v "$t" >/dev/null || { echo "::error::missing tool on runner: $t"; exit 1; }
+          done
+          cargo --version
+          rustc --version
+
+      - name: Build .deb
+        env:
+          DEB_MAINTAINER: "gluffis <gluffis@users.noreply.github.com>"
+        run: packaging/debian/build-deb.sh
+
+      - name: Smoke test package
+        run: |
+          deb="$(ls target/debian/*.deb)"
+          rm -rf target/debian/extract
+          dpkg-deb -x "$deb" target/debian/extract
+          target/debian/extract/usr/bin/goat-herdr --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goat-herdr-deb-amd64
+          path: target/debian/*.deb
+          if-no-files-found: error
