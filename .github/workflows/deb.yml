@@ -12,8 +12,16 @@ concurrency:
 
 jobs:
   deb:
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: X64
+          - arch: arm64
+            runner: ARM64
+    runs-on: [self-hosted, Linux, "${{ matrix.runner }}"]
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -48,6 +56,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: goat-herdr-deb-amd64
+          name: goat-herdr-deb-${{ matrix.arch }}
           path: target/debian/*.deb
           if-no-files-found: error
