@@ -1,17 +1,71 @@
 name: debian package
 
+# Every build of master is released: the version is the next minor after the
+# newest vX.Y.Z tag (or Cargo.toml's version when that is ahead of the tags),
+# the .deb packages are built with it and attached to a GitHub release, and the
+# release tags the commit. Nothing is committed back; tags are the source of
+# truth for released versions. Other refs build packages without releasing.
+
 on:
   workflow_dispatch:
   push:
-    tags: ["v*"]
-    branches: ["ci/**"]
+    branches: ["master", "ci/**"]
 
 concurrency:
   group: deb-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a master build halfway through a release.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
+  version:
+    runs-on: [self-hosted, Linux, X64]
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute version
+        id: v
+        env:
+          IS_MASTER: ${{ github.ref == 'refs/heads/master' }}
+        run: |
+          set -euo pipefail
+          pkg="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          semver='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          latest="$(git tag -l 'v*' | grep -E "$semver" | sed 's/^v//' | sort -V | tail -1)"
+          latest="${latest:-0.0.0}"
+          head_tag="$(git tag --points-at HEAD | grep -E "$semver" | sort -V | tail -1 || true)"
+
+          release=false
+          if [ "$IS_MASTER" != true ]; then
+            version="$pkg"
+          elif [ -n "$head_tag" ]; then
+            # Re-run of an already released commit: rebuild, don't release again.
+            version="${head_tag#v}"
+          else
+            release=true
+            highest="$(printf '%s\n%s\n' "$latest" "$pkg" | sort -V | tail -1)"
+            if [ "$pkg" != "$latest" ] && [ "$highest" = "$pkg" ]; then
+              version="$pkg"
+            else
+              IFS=. read -r major minor _ <<<"$latest"
+              version="${major}.$((minor + 1)).0"
+            fi
+            if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+              echo "::error::tag v$version already exists"
+              exit 1
+            fi
+          fi
+
+          echo "Cargo.toml: $pkg, newest tag: v$latest -> version $version (release: $release)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
   deb:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -42,20 +96,64 @@ jobs:
           cargo --version
           rustc --version
 
+      # Stamp the computed version into this checkout only, so the binary's
+      # --version and the package name match the release.
+      - name: Set package version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" Cargo.toml
+          sed -i "/^name = \"goat-herdr\"\$/{n;s/^version = \".*\"/version = \"$VERSION\"/}" Cargo.lock
+          grep -m1 '^version = ' Cargo.toml
+          grep -A1 '^name = "goat-herdr"$' Cargo.lock | tail -1
+
       - name: Build .deb
         env:
           DEB_MAINTAINER: "gluffis <gluffis@users.noreply.github.com>"
         run: packaging/debian/build-deb.sh
 
       - name: Smoke test package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           deb="$(ls target/debian/*.deb)"
           rm -rf target/debian/extract
           dpkg-deb -x "$deb" target/debian/extract
-          target/debian/extract/usr/bin/goat-herdr --version
+          out="$(target/debian/extract/usr/bin/goat-herdr --version)"
+          echo "$out"
+          case "$out" in *"$VERSION"*) ;; *) echo "::error::binary does not report $VERSION"; exit 1 ;; esac
 
       - uses: actions/upload-artifact@v4
         with:
           name: goat-herdr-deb-${{ matrix.arch }}
           path: target/debian/*.deb
           if-no-files-found: error
+
+  release:
+    needs: [version, deb]
+    if: needs.version.outputs.release == 'true'
+    runs-on: [self-hosted, Linux, X64]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: goat-herdr-deb-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: cd dist && sha256sum *.deb | tee SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.version.outputs.version }}
+          name: goat-herdr ${{ needs.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.deb
+            dist/SHA256SUMS
