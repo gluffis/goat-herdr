@@ -17,8 +17,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The runner service does not source a login profile, so rustup's
+      # bin directory is not on PATH by default.
+      - name: Add cargo to PATH
+        run: |
+          if [ -d "$HOME/.cargo/bin" ]; then echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; fi
+
       - name: Runner info
         run: |
+          echo "user: $(id -un) home: $HOME"
           echo "runner: $RUNNER_NAME ($(uname -srm))"
           . /etc/os-release && echo "os: $PRETTY_NAME"
           for t in cargo rustc dpkg-deb dpkg objdump gzip; do
