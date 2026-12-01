@@ -27,7 +27,19 @@ sudo apt install ./target/debian/goat-herdr_*.deb ./target/debian/goat-herdr-gui
 
 This adds **goat-herdr** to your desktop's application menu and a `goat-herdr-gui` command.
 
-The app runs the `goat-herdr` binary it finds on `PATH`. Set `GOAT_HERDR_BIN` to use a different one.
+The app runs the `goat-herdr` binary it finds on `PATH`, then in `/usr/local/bin`, `/opt/homebrew/bin` and `~/.cargo/bin`. Set `GOAT_HERDR_BIN` to use a different one. If no local server is running, the app starts one, as the terminal client does.
+
+### Installing on macOS
+
+Each release has a macOS installer for Apple Silicon (`goat-herdr-<version>-macos-arm64.pkg`) and for Intel Macs (`goat-herdr-<version>-macos-x86_64.pkg`). It installs the `goat-herdr` command to `/usr/local/bin` and, unless you deselect it under **Customize**, the app to `/Applications/goat-herdr.app`. To build the installer yourself on a Mac, run `packaging/macos/build-pkg.sh`.
+
+The installer is not signed with an Apple Developer ID, so macOS blocks it when you open it from Finder. Install it from a terminal instead:
+
+```bash
+sudo installer -pkg goat-herdr-*-macos-arm64.pkg -target /
+```
+
+Or open it once, then choose **Open Anyway** in **System Settings › Privacy & Security**. To uninstall, delete `/Applications/goat-herdr.app` and `/usr/local/bin/goat-herdr`.
 
 ### Adding servers
 

@@ -27,7 +27,19 @@ sudo apt install ./target/debian/goat-herdr_*.deb ./target/debian/goat-herdr-gui
 
 デスクトップのアプリケーションメニューに **goat-herdr** が、さらに `goat-herdr-gui` コマンドが追加されます。
 
-アプリは `PATH` 上の `goat-herdr` バイナリを使います。別のバイナリを使うには `GOAT_HERDR_BIN` を設定します。
+アプリは `PATH` 上の `goat-herdr` バイナリを使い、見つからなければ `/usr/local/bin`、`/opt/homebrew/bin`、`~/.cargo/bin` を探します。別のバイナリを使うには `GOAT_HERDR_BIN` を設定します。ローカルサーバーが動いていなければ、ターミナルクライアントと同じようにアプリが起動します。
+
+### macOS へのインストール
+
+各リリースには、Apple シリコン用 (`goat-herdr-<version>-macos-arm64.pkg`) と Intel Mac 用 (`goat-herdr-<version>-macos-x86_64.pkg`) の macOS インストーラーがあります。`goat-herdr` コマンドを `/usr/local/bin` に、アプリを `/Applications/goat-herdr.app` にインストールします。アプリは **カスタマイズ** で外せます。Mac で自分でインストーラーを作るには、`packaging/macos/build-pkg.sh` を実行します。
+
+インストーラーは Apple Developer ID で署名されていないため、Finder から開くと macOS がブロックします。代わりにターミナルからインストールしてください。
+
+```bash
+sudo installer -pkg goat-herdr-*-macos-arm64.pkg -target /
+```
+
+または一度開いてから、**システム設定 › プライバシーとセキュリティ** で **このまま開く** を選びます。アンインストールするには、`/Applications/goat-herdr.app` と `/usr/local/bin/goat-herdr` を削除します。
 
 ### サーバーの追加
 
