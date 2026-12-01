@@ -136,6 +136,7 @@ use handshake::{
 use handshake::{
     direct_graphics_profile_values, handshake_read_timeout, REMOTE_HANDSHAKE_READ_TIMEOUT,
 };
+pub(crate) use handshake::{embedded_shell_handshake, EmbeddedShellHello};
 use notifications::{handle_notify, handle_shell_notification_effects};
 #[cfg(test)]
 use notifications::{handle_notify_with_notifiers, sound_from_notify_message};

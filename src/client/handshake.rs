@@ -155,6 +155,58 @@ pub(crate) fn probe_endpoint_negotiation(
     ))
 }
 
+/// Geometry and preferences an embedding client (such as the GUI bridge) announces
+/// when it opens a client-owned shell connection.
+pub(crate) struct EmbeddedShellHello {
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
+    pub(crate) cell_width_px: u32,
+    pub(crate) cell_height_px: u32,
+    pub(crate) endpoint_keybindings: bool,
+    pub(crate) mouse_capture: bool,
+}
+
+/// Opens a client-owned shell on `stream` with the stable endpoint handshake and
+/// returns what the endpoint negotiated. Direct graphics stay off because an
+/// embedding client never shares the host terminal.
+pub(crate) fn embedded_shell_handshake(
+    stream: &mut LocalStream,
+    hello: &EmbeddedShellHello,
+    stopped: &AtomicBool,
+) -> io::Result<super::endpoint::EndpointNegotiation> {
+    let handshake = do_handshake(
+        stream,
+        hello.cols,
+        hello.rows,
+        hello.cell_width_px,
+        hello.cell_height_px,
+        HandshakePixelCapabilities {
+            exact_geometry: false,
+            sgr_mouse: false,
+        },
+        Some(crate::protocol::ClientSurfaceSize {
+            cols: hello.cols,
+            rows: hello.rows,
+        }),
+        hello.endpoint_keybindings,
+        hello.mouse_capture,
+        true,
+        false,
+        stopped,
+    )
+    .map_err(io::Error::other)?;
+    if handshake.encoding != RenderEncoding::SemanticFrame {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "endpoint did not negotiate the semantic client shell",
+        ));
+    }
+    Ok(super::endpoint::EndpointNegotiation::new(
+        handshake.endpoint_methods.unwrap_or_default(),
+        handshake.endpoint_capabilities.unwrap_or_default(),
+    ))
+}
+
 pub(super) struct HandshakePixelCapabilities {
     pub(super) exact_geometry: bool,
     pub(super) sgr_mouse: bool,

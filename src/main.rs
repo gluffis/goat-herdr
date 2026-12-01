@@ -25,6 +25,7 @@ mod config;
 mod copy_mode;
 mod detect;
 mod events;
+mod gui_bridge;
 use goat_vt as vt;
 mod handoff_runtime;
 mod input;
@@ -561,6 +562,10 @@ fn main() -> io::Result<()> {
 
     if args.get(1).map(String::as_str) == Some("remote-api-bridge") {
         return remote::run_remote_api_bridge(&args[2..]);
+    }
+
+    if args.get(1).map(String::as_str) == Some("gui-bridge") {
+        return gui_bridge::run_gui_bridge(&args[2..]);
     }
 
     // Subcommands and flags (no TUI, no logging needed)
