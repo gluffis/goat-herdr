@@ -16,8 +16,16 @@ The app lives in `gui/` in the repository and needs Node.js and npm.
 ```bash
 just gui-install   # install the app's npm dependencies
 just gui-dev       # build goat-herdr and the app, then start the app
-just gui-dist      # package a .deb and an AppImage under gui/release/
+just gui-dist      # build the goat-herdr-gui .deb under target/debian/
 ```
+
+The app is packaged separately from goat-herdr as `goat-herdr-gui`, which depends on the `goat-herdr` package. Install both:
+
+```bash
+sudo apt install ./target/debian/goat-herdr_*.deb ./target/debian/goat-herdr-gui_*.deb
+```
+
+This adds **goat-herdr** to your desktop's application menu and a `goat-herdr-gui` command.
 
 The app runs the `goat-herdr` binary it finds on `PATH`. Set `GOAT_HERDR_BIN` to use a different one.
 

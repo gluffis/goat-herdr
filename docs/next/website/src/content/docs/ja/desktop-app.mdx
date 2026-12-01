@@ -16,8 +16,16 @@ description: goat-herdr の任意のデスクトップアプリでは、Local �
 ```bash
 just gui-install   # アプリの npm 依存関係をインストール
 just gui-dev       # goat-herdr とアプリをビルドしてアプリを起動
-just gui-dist      # gui/release/ に .deb と AppImage を作成
+just gui-dist      # target/debian/ に goat-herdr-gui の .deb を作成
 ```
+
+アプリは goat-herdr とは別の `goat-herdr-gui` パッケージで、`goat-herdr` パッケージに依存します。両方をインストールします。
+
+```bash
+sudo apt install ./target/debian/goat-herdr_*.deb ./target/debian/goat-herdr-gui_*.deb
+```
+
+デスクトップのアプリケーションメニューに **goat-herdr** が、さらに `goat-herdr-gui` コマンドが追加されます。
 
 アプリは `PATH` 上の `goat-herdr` バイナリを使います。別のバイナリを使うには `GOAT_HERDR_BIN` を設定します。
 

@@ -264,7 +264,7 @@ gui-dev:
 gui-test:
     cd gui && npm run typecheck && npm test
 
-# Package the GUI as .deb and AppImage under gui/release/
+# Build the goat-herdr-gui .deb under target/debian/ (separate from the goat-herdr package)
 [unix]
 gui-dist:
-    cd gui && npm run dist
+    packaging/debian/build-gui-deb.sh
