@@ -565,14 +565,12 @@ fn platform_name(p: PluginPlatform) -> &'static str {
     }
 }
 
-/// Validates that a program name is safe to execute.
+/// Validates the program a plugin command launches.
 ///
-/// Rejects:
-/// - Empty strings
-/// - Paths containing separators (`/` or `\`)
-/// - Path traversal attempts (`..`)
-/// - Relative path indicators (`./`, `../`)
-/// - Shell metacharacters that could lead to command injection
+/// Bare names, absolute paths, and paths relative to the plugin root
+/// (`./run.sh`) are allowed. Rejects:
+/// - `..` components, so a relative command cannot leave the plugin root
+/// - Shell metacharacters, which never belong in a program path
 fn validate_program_name(program: &str) -> Result<(), (&'static str, String)> {
     if program.is_empty() {
         return Err((
@@ -581,77 +579,24 @@ fn validate_program_name(program: &str) -> Result<(), (&'static str, String)> {
         ));
     }
 
-    // Check for relative path indicators (check before path traversal)
-    if program.starts_with("./") || program.starts_with("../") {
-        return Err((
-            "invalid_plugin_command",
-            "program name must not be a relative path".to_string(),
-        ));
-    }
-
-    #[cfg(target_os = "windows")]
-    if program.starts_with(".\\") || program.starts_with("..\\") {
-        return Err((
-            "invalid_plugin_command",
-            "program name must not be a relative path".to_string(),
-        ));
-    }
-
-    // Check for path traversal attempts (check before path separators)
-    if program.contains("..") {
+    if std::path::Path::new(program)
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
         return Err((
             "invalid_plugin_command",
             "program name must not contain path traversal (..)".to_string(),
         ));
     }
 
-    // Check for path separators (indicates file path, not just a program name)
-    if program.contains('/') {
+    const DANGEROUS_CHARS: [char; 13] = [
+        ';', '|', '&', '(', ')', '{', '}', '<', '>', '*', '?', '$', '`',
+    ];
+    if let Some(c) = program.chars().find(|c| DANGEROUS_CHARS.contains(c)) {
         return Err((
             "invalid_plugin_command",
-            "program name must not contain path separators (/)".to_string(),
+            format!("program name must not contain dangerous shell character: {c}"),
         ));
-    }
-
-    #[cfg(target_os = "windows")]
-    if program.contains('\\') {
-        return Err((
-            "invalid_plugin_command",
-            "program name must not contain path separators (\\)".to_string(),
-        ));
-    }
-
-    // Check for command substitution patterns like $(...) (before dangerous chars)
-    if program.contains("$(") || program.contains("$( ") {
-        return Err((
-            "invalid_plugin_command",
-            "program name must not contain command substitution ($(...))".to_string(),
-        ));
-    }
-
-    #[cfg(unix)]
-    if program.contains('`') {
-        return Err((
-            "invalid_plugin_command",
-            "program name must not contain backtick command substitution".to_string(),
-        ));
-    }
-
-    // Check for shell metacharacters that could lead to command injection
-    // These characters can be used to chain commands or inject code
-    // '$' is included here to catch standalone shell variable expansion like $HOME, ${VAR}
-    // '`' is caught earlier by the backtick check above
-    let dangerous_chars = [';', '|', '&', '(', ')', '{', '}', '<', '>', '*', '?', '$'];
-    for c in dangerous_chars {
-        if program.contains(c) {
-            return Err((
-                "invalid_plugin_command",
-                format!(
-                    "program name must not contain dangerous shell character: {}",
-                    c
-                ),
-            ));
-        }
     }
 
     Ok(())
@@ -740,27 +685,29 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_program_name_with_path_separator() {
-        let result = validate_program_name("/bin/ls");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().1.contains("path separators"));
-
-        let result = validate_program_name("./ls");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().1.contains("relative path"));
-
-        let result = validate_program_name("../bin/ls");
-        assert!(result.is_err());
-        let err_msg = result.unwrap_err().1;
-        assert!(err_msg.contains("relative path") || err_msg.contains("path traversal"));
+    fn test_validate_program_name_allows_plugin_relative_and_absolute_paths() {
+        assert_eq!(validate_program_name("./run.sh"), Ok(()));
+        assert_eq!(validate_program_name("bin/run"), Ok(()));
+        assert_eq!(validate_program_name("/usr/bin/python3"), Ok(()));
     }
 
     #[test]
     fn test_validate_program_name_with_path_traversal() {
-        // Path traversal via relative path (../) is caught first
-        let result = validate_program_name("../../../etc/passwd");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().1.contains("relative path"));
+        for program in [
+            "../bin/ls",
+            "../../../etc/passwd",
+            "bin/../../x",
+            "/usr/../bin/ls",
+        ] {
+            let result = validate_program_name(program);
+            assert!(
+                result
+                    .as_ref()
+                    .is_err_and(|err| err.1.contains("path traversal")),
+                "{program}: {result:?}"
+            );
+        }
+        assert_eq!(validate_program_name("my..plugin"), Ok(()));
     }
 
     #[test]
@@ -780,16 +727,17 @@ mod tests {
 
     #[test]
     fn test_validate_program_name_with_dollar_sign() {
-        // $HOME triggers dangerous shell character check because $ is in dangerous_chars
-        // Note: $(...) command substitution check happens before dangerous chars,
-        // so "cmd $(malicious)" would be caught by the $( check, but $HOME alone is caught by dangerous chars
         let result = validate_program_name("$HOME");
         assert!(result.is_err());
         assert!(result.unwrap_err().1.contains("dangerous shell character"));
 
         let result = validate_program_name("cmd $(malicious)");
         assert!(result.is_err());
-        assert!(result.unwrap_err().1.contains("command substitution"));
+        assert!(result.unwrap_err().1.contains("dangerous shell character"));
+
+        let result = validate_program_name("cmd `malicious`");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().1.contains("dangerous shell character"));
     }
 
     #[test]
