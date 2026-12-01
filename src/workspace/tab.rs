@@ -152,7 +152,8 @@ impl Tab {
                 render_dirty.clone(),
             )?
         } else {
-            TerminalRuntime::spawn(
+            let banner = super::goat_banner::banner_ansi(cols, &initial_cwd);
+            TerminalRuntime::spawn_with_initial_history(
                 root_id,
                 rows,
                 cols,
@@ -162,6 +163,7 @@ impl Tab {
                 host_terminal_appearance,
                 shell_config,
                 launch_env,
+                banner.as_deref(),
                 events.clone(),
                 render_notify.clone(),
                 render_dirty.clone(),
@@ -376,7 +378,7 @@ impl Tab {
                 self.render_notify.clone(),
                 self.render_dirty.clone(),
             ),
-            None => TerminalRuntime::spawn(
+            None => TerminalRuntime::spawn_with_initial_history(
                 new_id,
                 rows,
                 cols,
@@ -386,6 +388,7 @@ impl Tab {
                 host_terminal_appearance,
                 shell_config,
                 launch_env,
+                super::goat_banner::banner_ansi(cols, &actual_cwd).as_deref(),
                 self.events.clone(),
                 self.render_notify.clone(),
                 self.render_dirty.clone(),

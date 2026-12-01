@@ -17,6 +17,7 @@ use crate::terminal::{TerminalId, TerminalRuntime, TerminalRuntimeRegistry, Term
 
 mod aggregate;
 mod git;
+mod goat_banner;
 mod tab;
 
 use self::git::git_status_cache_key_for_space;
