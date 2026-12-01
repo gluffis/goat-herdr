@@ -38,9 +38,35 @@ if [ -z "${SKIP_BUILD:-}" ]; then
 fi
 electron_dist="gui/node_modules/electron/dist"
 if [ ! -x "$electron_dist/electron" ]; then
-    # npm may skip electron's install script; fetch its runtime explicitly.
+    # npm may skip electron's install script, so fetch the runtime here. Not via
+    # electron/install.js: its native unzip binding needs x86-64-v3 (BMI2) and
+    # dies with SIGILL on older CPUs. @electron/get is plain JavaScript and
+    # checks the zip against electron's pinned checksums.json.
     need node
-    (cd gui && node node_modules/electron/install.js)
+    need python3
+    zip_path="$(cd gui && node -e '
+        const { downloadArtifact } = require("@electron/get");
+        const { version } = require("electron/package.json");
+        downloadArtifact({
+            version, artifactName: "electron", platform: "linux", arch: process.arch,
+            checksums: require("electron/checksums.json"),
+        }).then((p) => console.log(p), (e) => { console.error(e.stack); process.exit(1); });
+    ')"
+    rm -rf -- "$electron_dist"
+    python3 -I - "$zip_path" "$electron_dist" <<'PY'
+import os, sys, zipfile
+src, dest = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(src) as z:
+    for info in z.infolist():
+        path = os.path.realpath(os.path.join(dest, info.filename))
+        if not path.startswith(os.path.realpath(dest) + os.sep):
+            sys.exit(f"unsafe path in {src}: {info.filename}")
+        z.extract(info, dest)
+        mode = info.external_attr >> 16 & 0o777
+        if mode:
+            os.chmod(path, mode)
+PY
+    printf electron > gui/node_modules/electron/path.txt
 fi
 [ -x "$electron_dist/electron" ] || { echo "no Electron runtime at $electron_dist" >&2; exit 1; }
 [ -f gui/dist/main/main/main.js ] && [ -f gui/dist/renderer/index.html ] \
