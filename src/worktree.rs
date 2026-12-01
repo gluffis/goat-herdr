@@ -172,54 +172,6 @@ pub(crate) fn default_checkout_path(root: &Path, repo_name: &str, branch: &str) 
     root.join(repo_name).join(branch_to_path_slug(branch))
 }
 
-/// Sanitize a path by ensuring it stays within intended bounds.
-///
-/// For relative paths, resolves against the worktree directory.
-/// For absolute paths, checks that they don't escape from the worktree directory.
-/// Returns `None` if the path would escape bounds or contains invalid components.
-pub(crate) fn sanitize_path(path: &Path, worktree_base: &Path) -> Option<PathBuf> {
-    // Join relative paths with the worktree base to get the full path
-    let full_path = worktree_base.join(path);
-
-    // Normalize the path by resolving . and .. components without canonicalizing
-    // (don't require the path to exist on disk)
-    let normalized = normalize_path(&full_path);
-
-    // Check if the normalized path is within the worktree base
-    if normalized.starts_with(worktree_base) {
-        Some(normalized)
-    } else {
-        None
-    }
-}
-
-/// Normalize a path by resolving . and .. components without canonicalizing.
-fn normalize_path(path: &Path) -> PathBuf {
-    let components = path.components().peekable();
-    let mut normalized = PathBuf::new();
-
-    for component in components {
-        match component {
-            std::path::Component::CurDir => {
-                // Skip . components
-                continue;
-            }
-            std::path::Component::ParentDir => {
-                // Go up one directory, but only if we can
-                if !normalized.pop() {
-                    // Cannot go up further, keep the .. to preserve the path structure
-                    normalized.push(component);
-                }
-            }
-            _ => {
-                normalized.push(component);
-            }
-        }
-    }
-
-    normalized
-}
-
 pub(crate) fn build_worktree_remove_command(
     repo_root: &Path,
     path: &Path,

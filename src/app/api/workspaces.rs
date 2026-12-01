@@ -1,4 +1,3 @@
-use crate::worktree::sanitize_path;
 use std::path::PathBuf;
 
 use crate::api::schema::{
@@ -56,22 +55,20 @@ impl App {
                 None => self.workspace_creation_source(),
             }
         };
-        let cwd = params
-            .cwd
-            .map(|cwd| {
-                let path = PathBuf::from(cwd);
-                // Sanitize the cwd to prevent path traversal attacks
-                sanitize_path(&path, &self.state.worktree_directory).unwrap_or_else(|| {
-                    // If sanitization fails, fall back to worktree directory
-                    self.state.worktree_directory.clone()
-                })
-            })
-            .unwrap_or_else(|| {
-                source_workspace_index.map_or_else(
-                    || self.resolve_new_terminal_cwd(None),
-                    |index| self.resolved_new_workspace_cwd_from(index),
-                )
-            });
+        let requested_cwd = params.cwd.map(PathBuf::from);
+        if let Some(cwd) = requested_cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
+            return encode_error(
+                id,
+                "invalid_cwd",
+                format!("cwd is not an existing directory: {}", cwd.display()),
+            );
+        }
+        let cwd = requested_cwd.unwrap_or_else(|| {
+            source_workspace_index.map_or_else(
+                || self.resolve_new_terminal_cwd(None),
+                |index| self.resolved_new_workspace_cwd_from(index),
+            )
+        });
         let extra_env = match super::env::normalize_launch_env(params.env) {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
@@ -478,6 +475,37 @@ mod tests {
         );
         shutdown_test_runtimes(&mut app);
         let _ = std::fs::remove_dir_all(&focused_cwd);
+    }
+
+    #[tokio::test]
+    async fn workspace_create_rejects_missing_cwd() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![Workspace::test_new("first")];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+
+        let missing =
+            std::env::temp_dir().join(format!("herdr-ws-missing-cwd-{}", std::process::id()));
+        let response = app.handle_workspace_create(
+            "missing".into(),
+            WorkspaceCreateParams {
+                source_workspace_id: None,
+                cwd: Some(missing.display().to_string()),
+                focus: false,
+                label: None,
+                env: Default::default(),
+            },
+        );
+        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "invalid_cwd");
+        assert_eq!(app.state.workspaces.len(), 1);
     }
 
     #[tokio::test]
