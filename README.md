@@ -25,7 +25,7 @@ goat-herdr is a fork of [herdr](https://github.com/herdrdev/herdr), the terminal
 - **runs what you already run** — claude code, codex, cursor, opencode, grok and the rest. herdr doesn't wrap or replace them; it owns their terminals. building an agent? [add herdr support →](https://herdr.dev/docs/add-herdr-support/)
 - **keyboard and mouse, both first-class** — tmux-style prefix keys *and* click, drag, split. pick per moment, not per tool.
 - **plugins** — extend panes and workflows. [browse the marketplace →](https://herdr.dev/plugins/)
-- **one rust binary, no electron** — runs in whatever terminal you already use.
+- **one rust binary, no electron needed** — runs in whatever terminal you already use. an optional desktop app lives in [`gui/`](gui/).
 
 ---
 
@@ -37,6 +37,7 @@ goat-herdr is a fork of [herdr](https://github.com/herdrdev/herdr), the terminal
 - **its own name: `goat-herdr`.** The binary, the Debian package, and the config folder (`~/.config/goat-herdr`) are named `goat-herdr`, so it installs next to upstream herdr without sharing sessions. Environment variables keep their `HERDR_` names, so agent integrations and plugins written for herdr still work.
 - **no self-update.** `goat-herdr update` and the background update check are off, and remote machines never get an upstream binary downloaded. Upstream releases are a different build, so upgrade by rebuilding or installing a newer package.
 - **English and Japanese docs only.** The Simplified Chinese translations were removed.
+- **optional desktop GUI.** [`gui/`](gui/) is an Electron app that shows the local server and saved SSH machines side by side in one window. It talks to each server through `goat-herdr gui-bridge`, which speaks the same client protocol as the TUI, so servers need no changes.
 
 **Tested on:** Debian 13 (trixie) amd64 and arm64 (Raspberry Pi 5), and macOS on Apple Silicon.
 

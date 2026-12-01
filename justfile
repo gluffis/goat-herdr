@@ -247,3 +247,24 @@ release $version $preview:
 # Print default config
 default-config:
     cargo run --release --locked -- --default-config
+
+# Desktop GUI (Electron, in gui/). Needs Node.js; not part of `just check`.
+[unix]
+gui-install:
+    cd gui && npm ci
+
+# Build the debug server binary and the GUI, then run the GUI against it
+[unix]
+gui-dev:
+    cargo build --locked
+    cd gui && npm run build && GOAT_HERDR_BIN="{{justfile_directory()}}/target/debug/goat-herdr" npm exec -- electron .
+
+# Typecheck and unit-test the GUI
+[unix]
+gui-test:
+    cd gui && npm run typecheck && npm test
+
+# Package the GUI as .deb and AppImage under gui/release/
+[unix]
+gui-dist:
+    cd gui && npm run dist

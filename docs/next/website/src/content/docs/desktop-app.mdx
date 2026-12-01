@@ -1,0 +1,34 @@
+---
+title: Desktop app
+description: The optional goat-herdr desktop app shows Local and saved SSH machines in one window, with each machine connected independently.
+---
+
+The desktop app is an optional Electron window for goat-herdr. Its sidebar lists every server it is connected to: Local and each saved SSH machine. Under each server it shows that server's workspaces and agents. Choosing a workspace shows its tabs and panes in the terminal area. You type, click, scroll and paste there just as you would in the terminal client.
+
+Every enabled server stays connected while you look at another one. Agent status and notifications keep arriving from all of them. If one connection drops, that server reconnects on its own and the others are not affected.
+
+The app is a client like the terminal UI. It needs nothing new on the servers: a goat-herdr server that the terminal client can attach to also works with the app.
+
+### Building and running
+
+The app lives in `gui/` in the repository and needs Node.js and npm.
+
+```bash
+just gui-install   # install the app's npm dependencies
+just gui-dev       # build goat-herdr and the app, then start the app
+just gui-dist      # package a .deb and an AppImage under gui/release/
+```
+
+The app runs the `goat-herdr` binary it finds on `PATH`. Set `GOAT_HERDR_BIN` to use a different one.
+
+### Adding servers
+
+Choose **+** next to **Servers** and enter an SSH target, such as `user@host` or an alias from your SSH config. Label and remote session are optional. This runs `goat-herdr machine add`, so machines added in the app also appear in the terminal client, and the reverse. Removing a machine leaves its remote sessions running.
+
+SSH uses your OpenSSH configuration, keys and ssh-agent. The host key must already be in `known_hosts`. If the remote machine needs goat-herdr installed or updated, run `goat-herdr machine add` once from a terminal so it can ask for approval.
+
+Each server's **⋯** menu has Reconnect, Rename, Disable and Remove.
+
+### How it connects
+
+For each server, the app starts one `goat-herdr gui-bridge --endpoint local|ssh:<id>` process. The bridge opens the same client connection the terminal UI uses, through the same SSH bridge for saved machines. It relays that connection to the app as JSON lines. The server renders each tab, and the app draws the cells it receives. The app never runs a second terminal emulator.
