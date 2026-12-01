@@ -23,8 +23,6 @@ need dpkg-deb
 need dpkg
 need objdump
 need gzip
-ldconfig_bin="$(command -v ldconfig || echo /usr/sbin/ldconfig)"
-[ -x "$ldconfig_bin" ] || { echo "missing required tool: ldconfig" >&2; exit 1; }
 
 arch="$(dpkg --print-architecture)"
 # Versioned with goat-herdr so both packages from one checkout match.
@@ -136,36 +134,46 @@ printf '%s (%s-%s) unstable; urgency=medium\n\n  * Binary package of the goat-he
     "$name" "$version" "$revision" "$maintainer" "$(date -R)" | gzip -9n > "$doc/changelog.Debian.gz"
 chmod 644 "$doc/changelog.Debian.gz"
 
-# Dependencies: packages providing the runtime's linked libraries, except the
-# ones Electron ships itself, plus libraries Electron loads at runtime.
-lib_package() {
-    local soname="$1" path owner
-    path="$("$ldconfig_bin" -p | awk -v so="$soname" '$1 == so { print $NF; exit }')"
-    [ -n "$path" ] || return 0
-    for candidate in "$path" "$(readlink -f "$path")" "${path#/usr}" "/usr${path}"; do
-        owner="$(dpkg -S "$candidate" 2>/dev/null | head -1 | cut -d: -f1)" || true
-        if [ -n "$owner" ]; then
-            echo "$owner"
-            return 0
-        fi
-    done
-}
+# Dependencies: the Debian 13 (trixie) package for every library the Electron
+# runtime links, except the ones Electron ships itself. The table is fixed
+# rather than looked up with dpkg, so a headless build machine without GTK
+# produces the same Depends as a desktop. A library missing from the table
+# (a new Electron release linking something new) stops the build.
+declare -A soname_package=(
+    [libc.so.6]=libc6 [libm.so.6]=libc6 [libdl.so.2]=libc6 [libpthread.so.0]=libc6
+    [ld-linux-x86-64.so.2]=libc6 [ld-linux-aarch64.so.1]=libc6
+    [libgcc_s.so.1]=libgcc-s1
+    [libglib-2.0.so.0]=libglib2.0-0t64 [libgobject-2.0.so.0]=libglib2.0-0t64
+    [libgio-2.0.so.0]=libglib2.0-0t64
+    [libnspr4.so]=libnspr4
+    [libnss3.so]=libnss3 [libnssutil3.so]=libnss3 [libsmime3.so]=libnss3
+    [libatk-1.0.so.0]=libatk1.0-0t64 [libatk-bridge-2.0.so.0]=libatk-bridge2.0-0t64
+    [libatspi.so.0]=libatspi2.0-0t64
+    [libcups.so.2]=libcups2t64
+    [libdbus-1.so.3]=libdbus-1-3
+    [libcairo.so.2]=libcairo2
+    [libgtk-3.so.0]=libgtk-3-0t64
+    [libpango-1.0.so.0]=libpango-1.0-0
+    [libX11.so.6]=libx11-6 [libXcomposite.so.1]=libxcomposite1
+    [libXdamage.so.1]=libxdamage1 [libXext.so.6]=libxext6 [libXfixes.so.3]=libxfixes3
+    [libXrandr.so.2]=libxrandr2 [libxcb.so.1]=libxcb1 [libxkbcommon.so.0]=libxkbcommon0
+    [libgbm.so.1]=libgbm1
+    [libexpat.so.1]=libexpat1
+    [libudev.so.1]=libudev1
+    [libasound.so.2]=libasound2t64
+)
 packages=()
 missing=()
 while read -r soname; do
     [ -e "$electron_dist/$soname" ] && continue
-    dep="$(lib_package "$soname")"
-    if [ -n "$dep" ]; then
-        packages+=("$dep")
+    if [ -n "${soname_package[$soname]:-}" ]; then
+        packages+=("${soname_package[$soname]}")
     else
         missing+=("$soname")
     fi
 done < <(objdump -p "$electron_dist/electron" | awk '/NEEDED/ { print $2 }')
-# An unresolved library would silently drop a dependency, so refuse to build.
 if [ "${#missing[@]}" -gt 0 ]; then
-    echo "cannot work out package dependencies: no installed package provides ${missing[*]}" >&2
-    echo "install Electron's runtime libraries on this build machine, for example:" >&2
-    echo "  sudo apt install libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libxtst6 libnotify4" >&2
+    echo "no Debian package known for ${missing[*]}; add it to soname_package in $0" >&2
     exit 1
 fi
 glibc="$(objdump -T "$electron_dist/electron" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)"
