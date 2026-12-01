@@ -53,7 +53,8 @@ case "$arch" in
     arm64) electron_arch=aarch64 ;;
     *) electron_arch="" ;;
 esac
-if [ -n "$electron_arch" ] && ! file -b "$electron_dist/electron" 2>/dev/null | grep -qi "$electron_arch"; then
+if [ -n "$electron_arch" ] && command -v file >/dev/null \
+    && ! file -b "$electron_dist/electron" | grep -qi "$electron_arch"; then
     echo "the Electron runtime in $electron_dist is not built for $arch; run npm ci on this machine" >&2
     exit 1
 fi
@@ -139,7 +140,7 @@ chmod 644 "$doc/changelog.Debian.gz"
 # ones Electron ships itself, plus libraries Electron loads at runtime.
 lib_package() {
     local soname="$1" path owner
-    path="$("$ldconfig_bin" -p | awk -v so="$soname" '$1 == so { print $NF }' | head -1)"
+    path="$("$ldconfig_bin" -p | awk -v so="$soname" '$1 == so { print $NF; exit }')"
     [ -n "$path" ] || return 0
     for candidate in "$path" "$(readlink -f "$path")" "${path#/usr}" "/usr${path}"; do
         owner="$(dpkg -S "$candidate" 2>/dev/null | head -1 | cut -d: -f1)" || true
@@ -148,14 +149,25 @@ lib_package() {
             return 0
         fi
     done
-    echo "warning: no package provides $soname" >&2
 }
 packages=()
+missing=()
 while read -r soname; do
     [ -e "$electron_dist/$soname" ] && continue
     dep="$(lib_package "$soname")"
-    [ -n "$dep" ] && packages+=("$dep")
+    if [ -n "$dep" ]; then
+        packages+=("$dep")
+    else
+        missing+=("$soname")
+    fi
 done < <(objdump -p "$electron_dist/electron" | awk '/NEEDED/ { print $2 }')
+# An unresolved library would silently drop a dependency, so refuse to build.
+if [ "${#missing[@]}" -gt 0 ]; then
+    echo "cannot work out package dependencies: no installed package provides ${missing[*]}" >&2
+    echo "install Electron's runtime libraries on this build machine, for example:" >&2
+    echo "  sudo apt install libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libxtst6 libnotify4" >&2
+    exit 1
+fi
 glibc="$(objdump -T "$electron_dist/electron" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)"
 depends="goat-herdr, libc6 (>= ${glibc}), libnotify4"
 for dep in $(printf '%s\n' "${packages[@]}" | grep -vx libc6 | sort -u); do

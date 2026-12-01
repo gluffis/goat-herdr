@@ -2,7 +2,8 @@ name: debian package
 
 # Every build of master is released: the version is the next minor after the
 # newest vX.Y.Z tag (or Cargo.toml's version when that is ahead of the tags),
-# the .deb packages are built with it and attached to a GitHub release, and the
+# the .deb packages (goat-herdr and the goat-herdr-gui desktop app, for amd64
+# and arm64) are built with it and attached to a GitHub release, and the
 # release tags the commit. Nothing is committed back; tags are the source of
 # truth for released versions. Other refs build packages without releasing.
 
@@ -141,8 +142,94 @@ jobs:
           path: target/debian/*.deb
           if-no-files-found: error
 
+  gui-deb:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: X64
+          - arch: arm64
+            runner: ARM64
+    runs-on: [self-hosted, Linux, "${{ matrix.runner }}"]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runners have no system Node.js; install a pinned one per job.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Runner info
+        run: |
+          echo "runner: $RUNNER_NAME ($(uname -srm))"
+          for t in dpkg-deb dpkg objdump gzip node npm; do
+            command -v "$t" >/dev/null || { echo "::error::missing tool on runner: $t"; exit 1; }
+          done
+          node --version
+          npm --version
+
+      # build-gui-deb.sh reads the version from Cargo.toml, as build-deb.sh does.
+      - name: Set package version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" Cargo.toml
+          grep -m1 '^version = ' Cargo.toml
+
+      - name: Install GUI dependencies
+        working-directory: gui
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck and test GUI
+        working-directory: gui
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build goat-herdr-gui .deb
+        env:
+          DEB_MAINTAINER: "gluffis <gluffis@users.noreply.github.com>"
+        run: |
+          (cd gui && npm run build)
+          SKIP_BUILD=1 packaging/debian/build-gui-deb.sh
+
+      - name: Smoke test package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          deb="target/debian/goat-herdr-gui_${VERSION}-1_${ARCH}.deb"
+          [ -f "$deb" ] || { echo "::error::expected $deb"; ls target/debian; exit 1; }
+          dpkg-deb --field "$deb" Package Version Architecture Depends
+          [ "$(dpkg-deb --field "$deb" Version)" = "${VERSION}-1" ] || { echo "::error::package version is not ${VERSION}-1"; exit 1; }
+          dpkg-deb --field "$deb" Depends | grep -qE '(^|, )goat-herdr(,|$)' || { echo "::error::package does not depend on goat-herdr"; exit 1; }
+          rm -rf target/debian/gui-extract
+          dpkg-deb -x "$deb" target/debian/gui-extract
+          x=target/debian/gui-extract
+          for f in usr/lib/goat-herdr-gui/goat-herdr-gui usr/lib/goat-herdr-gui/resources/app/dist/main/main/main.js \
+                   usr/lib/goat-herdr-gui/resources/app/dist/renderer/index.html usr/share/applications/goat-herdr-gui.desktop; do
+            [ -e "$x/$f" ] || { echo "::error::missing $f"; exit 1; }
+          done
+          [ -L "$x/usr/bin/goat-herdr-gui" ] || { echo "::error::missing /usr/bin/goat-herdr-gui"; exit 1; }
+          grep -q "\"version\": \"$VERSION\"" "$x/usr/lib/goat-herdr-gui/resources/app/package.json" \
+            || { echo "::error::app manifest does not carry $VERSION"; exit 1; }
+          listing="$(dpkg-deb -c "$deb")"
+          grep -q '^-rwsr-xr-x .*/chrome-sandbox$' <<<"$listing" || { echo "::error::chrome-sandbox is not setuid"; exit 1; }
+          echo "ok: $deb"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goat-herdr-gui-deb-${{ matrix.arch }}
+          path: target/debian/goat-herdr-gui_*.deb
+          if-no-files-found: error
+
   release:
-    needs: [version, deb]
+    needs: [version, deb, gui-deb]
     if: needs.version.outputs.release == 'true'
     runs-on: [self-hosted, Linux, X64]
     permissions:
@@ -150,7 +237,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: goat-herdr-deb-*
+          # goat-herdr-deb-<arch> and goat-herdr-gui-deb-<arch>
+          pattern: goat-herdr-*
           path: dist
           merge-multiple: true
 
