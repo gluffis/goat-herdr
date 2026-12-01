@@ -359,10 +359,26 @@ fn native_file_expected_len(t: super::command::Transmission) -> Option<usize> {
     Some(len)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn real_path(file: &std::fs::File) -> Option<std::path::PathBuf> {
     use std::os::fd::AsRawFd;
     std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+}
+
+/// macOS has no /proc; F_GETPATH returns the open file's resolved path.
+#[cfg(target_os = "macos")]
+fn real_path(file: &std::fs::File) -> Option<std::path::PathBuf> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: the fd is open for the lifetime of `file`, and F_GETPATH writes
+    // at most PATH_MAX bytes, including the terminating NUL, into `buf`.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+        return None;
+    }
+    let len = buf.iter().position(|&b| b == 0)?;
+    buf.truncate(len);
+    Some(std::ffi::OsString::from_vec(buf).into())
 }
 
 fn path_in_dir(dir: &[u8], path: &[u8]) -> bool {
@@ -375,13 +391,16 @@ fn path_in_dir(dir: &[u8], path: &[u8]) -> bool {
 #[cfg(unix)]
 fn path_in_temp_dir(dir: &str, path: &[u8]) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    if path_in_dir(b"/tmp", path) || path_in_dir(b"/dev/shm", path) {
+    if path_in_dir(b"/dev/shm", path) {
         return true;
     }
-    if path_in_dir(dir.as_bytes(), path) {
-        return true;
-    }
-    std::fs::canonicalize(dir).is_ok_and(|real| path_in_dir(real.as_os_str().as_bytes(), path))
+    // `path` is fully resolved, so also compare against each directory's real
+    // path: on macOS /tmp is a symlink to /private/tmp.
+    ["/tmp", dir].into_iter().any(|dir| {
+        path_in_dir(dir.as_bytes(), path)
+            || std::fs::canonicalize(dir)
+                .is_ok_and(|real| path_in_dir(real.as_os_str().as_bytes(), path))
+    })
 }
 
 /// Inflate a zlib stream, failing past the 400 MB loading limit.
