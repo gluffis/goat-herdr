@@ -22,7 +22,7 @@ export interface CellMetrics {
 }
 
 export const FONT_FAMILY =
-  '"JetBrains Mono", "Fira Code", "Cascadia Mono", "DejaVu Sans Mono", "Noto Sans Mono", monospace';
+  '"JetBrains Mono", "Fira Code", "Cascadia Mono", "DejaVu Sans Mono", "Noto Sans Mono", Menlo, monospace';
 
 /** Measures one monospace cell for `fontSize` CSS pixels. */
 export function measureCell(fontSize: number, fontFamily = FONT_FAMILY): CellMetrics {

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
+import os from "node:os";
 
 import type { BridgeCommand, BridgeMessage, EndpointKey, Geometry } from "../shared/protocol";
 
@@ -40,7 +41,10 @@ export class BridgeProcess extends EventEmitter<BridgeEvents> {
       "--cell-height",
       String(geometry.cell_height_px),
     ];
-    const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], env: process.env });
+    // An app opened from Finder or a desktop menu starts in "/"; a local server
+    // the bridge starts opens its first workspace in this directory.
+    const cwd = process.cwd() === "/" ? os.homedir() : undefined;
+    const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], env: process.env, cwd });
     this.child = child;
     const stdout = new LineSplitter();
     child.stdout.setEncoding("utf8");

@@ -493,6 +493,15 @@ fn connect(endpoint: &ClientEndpointId) -> io::Result<(LocalStream, Box<dyn Send
     match endpoint {
         ClientEndpointId::Local => {
             let path = crate::server::socket_paths::client_socket_path();
+            // Like the TUI, start the local server when none is running, so a
+            // GUI launched from a desktop menu works without a terminal.
+            if !crate::server::autodetect::is_server_listening()? {
+                crate::server::autodetect::spawn_server_daemon()?;
+                crate::server::autodetect::wait_for_server_socket(
+                    &path,
+                    crate::server::autodetect::SERVER_READY_TIMEOUT,
+                )?;
+            }
             let stream = crate::ipc::connect_local_stream(&path).map_err(|error| {
                 io::Error::new(
                     error.kind(),

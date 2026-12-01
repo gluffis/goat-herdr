@@ -1,16 +1,25 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 /**
- * Finds the goat-herdr binary: `GOAT_HERDR_BIN`, then `goat-herdr` on PATH.
+ * Finds the goat-herdr binary: `GOAT_HERDR_BIN`, then `goat-herdr` on PATH, then
+ * the usual install directories. Apps opened from Finder or a desktop menu get a
+ * minimal PATH without /usr/local/bin, Homebrew or cargo.
  * Development builds set `GOAT_HERDR_BIN` to the cargo target directory.
  */
-export function resolveHerdrBinary(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveHerdrBinary(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): string {
   if (env.GOAT_HERDR_BIN) {
     return env.GOAT_HERDR_BIN;
   }
-  for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+  const dirs = [
+    ...(env.PATH ?? "").split(path.delimiter),
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+    path.join(home, ".cargo", "bin"),
+  ];
+  for (const dir of dirs) {
     if (!dir) continue;
     const candidate = path.join(dir, "goat-herdr");
     try {
