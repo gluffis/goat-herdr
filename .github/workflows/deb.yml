@@ -3,8 +3,10 @@ name: debian package
 # Every build of master is released: the version is the next minor after the
 # newest vX.Y.Z tag (or Cargo.toml's version when that is ahead of the tags),
 # the .deb packages (goat-herdr and the goat-herdr-gui desktop app, for amd64
-# and arm64) are built with it and attached to a GitHub release, and the
-# release tags the commit. Nothing is committed back; tags are the source of
+# and arm64) and the macOS installers (arm64 and x86_64, built on the
+# self-hosted Mac) are built with it and attached to a GitHub release, and the
+# release tags the commit. A failed macOS build leaves the .pkg files out of
+# the release instead of blocking it. Nothing is committed back; tags are the source of
 # truth for released versions. Other refs build packages without releasing.
 
 on:
@@ -228,22 +230,133 @@ jobs:
           path: target/debian/goat-herdr-gui_*.deb
           if-no-files-found: error
 
+  macos:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both on the Apple Silicon runner; Apple's toolchain builds Intel too.
+        arch: [arm64, x86_64]
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add cargo to PATH
+        run: |
+          if [ -d "$HOME/.cargo/bin" ]; then echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; fi
+
+      - name: Persistent cargo target dir
+        run: |
+          dir="$HOME/Library/Caches/goat-herdr-ci/target"
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+          du -sh "$dir"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Runner info
+        run: |
+          echo "user: $(id -un) home: $HOME"
+          echo "runner: $RUNNER_NAME ($(uname -sm), macOS $(sw_vers -productVersion))"
+          for t in cargo rustup pkgbuild productbuild codesign ditto iconutil sips plutil lipo; do
+            command -v "$t" >/dev/null || { echo "::error::missing tool on runner: $t"; exit 1; }
+          done
+          cargo --version
+          node --version
+          case "${{ matrix.arch }}" in
+            arm64) rustup target add aarch64-apple-darwin ;;
+            x86_64) rustup target add x86_64-apple-darwin ;;
+          esac
+
+      # macOS sed lacks GNU's address forms, so stamp the version with perl.
+      - name: Set package version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          perl -0pi -e 's/^version = ".*"/version = "$ENV{VERSION}"/m' Cargo.toml
+          perl -0pi -e 's/(name = "goat-herdr"\nversion = )".*"/$1"$ENV{VERSION}"/' Cargo.lock
+          grep -m1 '^version = ' Cargo.toml
+          grep -A1 '^name = "goat-herdr"$' Cargo.lock | tail -1
+
+      - name: Build .pkg
+        run: packaging/macos/build-pkg.sh ${{ matrix.arch }}
+
+      - name: Smoke test package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          pkg="$(ls target/macos/*.pkg)"
+          case "$pkg" in *"-$VERSION-macos-$ARCH.pkg") ;; *) echo "::error::unexpected package name $pkg"; exit 1 ;; esac
+          x="$RUNNER_TEMP/pkg-expand"
+          rm -rf "$x"
+          pkgutil --expand-full "$pkg" "$x"
+          cli="$x/goat-herdr-cli.pkg/Payload/usr/local/bin/goat-herdr"
+          app="$x/goat-herdr-gui.pkg/Payload/goat-herdr.app"
+          [ "$(lipo -archs "$cli")" = "$ARCH" ] || { echo "::error::goat-herdr is not $ARCH"; exit 1; }
+          [ "$(lipo -archs "$app/Contents/MacOS/Electron")" = "$ARCH" ] || { echo "::error::the app is not $ARCH"; exit 1; }
+          [ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION" ] \
+            || { echo "::error::app version is not $VERSION"; exit 1; }
+          codesign --verify --deep --strict "$app"
+          echo "ok: $(basename "$pkg"): $ARCH command and app, version $VERSION, signature valid"
+          [ "$ARCH" = "$(uname -m)" ] || { echo "not launching a $ARCH build on $(uname -m)"; exit 0; }
+          out="$("$cli" --version)"
+          case "$out" in *"$VERSION"*) ;; *) echo "::error::binary does not report $VERSION"; exit 1 ;; esac
+          echo "ok: goat-herdr --version reports $VERSION"
+          # Launch the app against an isolated server that is not running yet:
+          # the bridge must start it, which creates its sockets.
+          live="$RUNNER_TEMP/pkg-live"
+          rm -rf "$live"
+          mkdir -p "$live/home"
+          cd "$live"
+          export HOME="$live/home" XDG_CONFIG_HOME="$live/cfg" XDG_STATE_HOME="$live/state" \
+            HERDR_SOCKET_PATH=h.sock HERDR_CLIENT_SOCKET_PATH=h-client.sock GOAT_HERDR_BIN="$cli"
+          "$app/Contents/MacOS/Electron" > app.log 2>&1 &
+          app_pid=$!
+          for _ in $(seq 60); do [ -S h-client.sock ] && break; sleep 0.5; done
+          sleep 3
+          status=0
+          [ -S h-client.sock ] || { echo "::error::the app did not start a local server"; status=1; }
+          kill -0 "$app_pid" 2>/dev/null || { echo "::error::the app exited"; status=1; }
+          [ "$status" = 0 ] && echo "ok: the app is running and started a local server"
+          kill "$app_pid" 2>/dev/null || true
+          "$cli" server stop || true
+          cat app.log
+          exit $status
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goat-herdr-macos-${{ matrix.arch }}
+          path: target/macos/*.pkg
+          if-no-files-found: error
+
   release:
-    needs: [version, deb, gui-deb]
-    if: needs.version.outputs.release == 'true'
+    needs: [version, deb, gui-deb, macos]
+    # Run even when a macOS build failed; the Linux packages must succeed.
+    if: >-
+      always() && needs.version.outputs.release == 'true'
+      && needs.deb.result == 'success' && needs.gui-deb.result == 'success'
     runs-on: [self-hosted, Linux, X64]
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          # goat-herdr-deb-<arch> and goat-herdr-gui-deb-<arch>
+          # goat-herdr-deb-<arch>, goat-herdr-gui-deb-<arch>, goat-herdr-macos-<arch>
           pattern: goat-herdr-*
           path: dist
           merge-multiple: true
 
       - name: Checksums
-        run: cd dist && sha256sum *.deb | tee SHA256SUMS
+        run: |
+          cd dist
+          shopt -s nullglob
+          sha256sum *.deb *.pkg | tee SHA256SUMS
 
       - uses: softprops/action-gh-release@v2
         with:
@@ -253,6 +366,5 @@ jobs:
           generate_release_notes: true
           make_latest: true
           fail_on_unmatched_files: true
-          files: |
-            dist/*.deb
-            dist/SHA256SUMS
+          # One pattern, so a release without macOS packages still matches.
+          files: dist/*
