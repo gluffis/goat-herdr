@@ -3,11 +3,32 @@ title: Install goat-herdr
 description: Install, update, and verify goat-herdr on Linux and macOS.
 ---
 
-goat-herdr is a fork of [herdr](https://github.com/herdrdev/herdr). It has no release downloads, installer script, Homebrew formula, mise entry, or Nix flake of its own. Install it from a Debian package you build, or build it from source.
+goat-herdr is a fork of [herdr](https://github.com/herdrdev/herdr). Install it from a package on the [releases page](https://github.com/gluffis/goat-herdr/releases), or build it yourself. It has no installer script, Homebrew formula, mise entry, or Nix flake.
 
 ## Install
 
-### Debian package
+### Release packages
+
+Every [release](https://github.com/gluffis/goat-herdr/releases) has Debian packages for amd64 and arm64, macOS installers for Apple Silicon and Intel, and a `SHA256SUMS` file to check them against.
+
+On Debian 13 (trixie), download `goat-herdr_<version>_<arch>.deb` and install it with apt:
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+sudo apt install ./goat-herdr_*_amd64.deb
+```
+
+Add `./goat-herdr-gui_*_amd64.deb` to the same command for the optional [desktop app](/docs/desktop-app/).
+
+On macOS 12 or later, download the `.pkg` for your Mac and install it:
+
+```bash
+sudo installer -pkg goat-herdr-*-macos-arm64.pkg -target /
+```
+
+The installer puts `goat-herdr` in `/usr/local/bin` and the desktop app in Applications. It is not signed with an Apple Developer ID; see [Desktop app](/docs/desktop-app/) for opening it by double-click.
+
+### Debian package from source
 
 On Debian 13 (trixie) amd64 or arm64, build the package on the machine you are installing on, then install it with apt:
 
@@ -49,11 +70,11 @@ If your shell cannot find `goat-herdr`, restart the terminal or check that the i
 
 ## Update
 
-goat-herdr does not self-update and does not check for releases; `goat-herdr update` explains this and exits. To update, pull the latest source, then rebuild and install the Debian package or the binary again.
+goat-herdr does not self-update and does not check for releases; `goat-herdr update` explains this and exits. To update, install the packages from a newer [release](https://github.com/gluffis/goat-herdr/releases), or pull the latest source and build again.
 
 After installing a new binary, start goat-herdr again to reconnect. A running server keeps the old version until you restart it with `goat-herdr server stop` or `goat-herdr session stop <name>`.
 
-Remote machines need goat-herdr installed separately. goat-herdr does not download a binary for remote machines; install the Debian package there, or set `HERDR_REMOTE_BINARY` to a local binary built for the remote platform.
+Remote machines need goat-herdr installed separately. goat-herdr does not download a binary for remote machines; install a release package there, or set `HERDR_REMOTE_BINARY` to a local binary built for the remote platform.
 
 ## Requirements
 

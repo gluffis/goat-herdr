@@ -127,10 +127,9 @@ Updated Unix servers can send more than 64 panes in one handoff by transferring 
 Live handoff is experimental and opt-in:
 
 ```bash
-goat-herdr update --handoff
 goat-herdr --remote workbox --handoff
 ```
 
-Plain `goat-herdr update` installs the new client and keeps endpoint-generation-1 servers running. Plain `goat-herdr --remote workbox` also keeps a compatible remote server running across version differences. A stop is required only for the one-time upgrade from a pre-generation-1 server; use `--handoff` when you explicitly want to replace a supported running server without losing its pane processes.
+Installing a newer goat-herdr keeps endpoint-generation-1 servers running. Plain `goat-herdr --remote workbox` also keeps a compatible remote server running across version differences. A stop is required only for the one-time upgrade from a pre-generation-1 server; use `--handoff` when you explicitly want to replace a supported running server without losing its pane processes.
 
-goat-herdr does not self-update, so `goat-herdr update --handoff` reports that and exits. `goat-herdr --remote workbox --handoff` still applies when the remote runs a newer goat-herdr.
+goat-herdr does not self-update, so `goat-herdr update --handoff` reports that and exits; restart the local server yourself after installing a newer build.

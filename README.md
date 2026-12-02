@@ -1,11 +1,11 @@
 # goat-herdr
 
 <p align="center">
-  <img src="assets/logo.png" alt="herdr" width="100" />
+  <img src="assets/logo.png" alt="goat-herdr" width="100" />
 </p>
 
 <p align="center">
-  <a href="#install">install</a> · <a href="#whats-different-in-this-fork">what's different</a> · <a href="#todo">todo</a> · <a href="https://herdr.dev/docs/">docs</a> · <a href="https://github.com/herdrdev/herdr">upstream herdr</a>
+  <a href="#install">install</a> · <a href="#whats-different-in-this-fork">what's different</a> · <a href="#todo">todo</a> · <a href="docs/next/website/src/content/docs/index.mdx">docs</a> · <a href="https://github.com/herdrdev/herdr">upstream herdr</a>
 </p>
 
 <p align="center">
@@ -14,17 +14,17 @@
 
 ---
 
-goat-herdr is a fork of [herdr](https://github.com/herdrdev/herdr), the terminal runtime for coding agents. It has its own pure-Rust terminal engine and ships as a Debian package.
+goat-herdr is a fork of [herdr](https://github.com/herdrdev/herdr), the terminal runtime for coding agents. It has its own pure-Rust terminal engine and ships as Debian packages and a macOS installer.
 
 **the runtime your coding agents live on.**
 
-- **detach without stopping work** — herdr keeps terminals running in a background server when you close the client or lose your SSH connection. after a server or machine restart, herdr restores the saved layout and can resume supported agent sessions; the original processes do not survive. [session state →](https://herdr.dev/docs/session-state/)
-- **several machines, one window** — keep local work and saved ssh machines together, with a combined agent list and independent reconnects. [remote machines →](https://herdr.dev/docs/connecting-machines/)
+- **detach without stopping work** — goat-herdr keeps terminals running in a background server when you close the client or lose your SSH connection. after a server or machine restart, goat-herdr restores the saved layout and can resume supported agent sessions; the original processes do not survive. [session state →](docs/next/website/src/content/docs/session-state.mdx)
+- **several machines, one window** — keep local work and saved ssh machines together, with a combined agent list and independent reconnects. [remote machines →](docs/next/website/src/content/docs/connecting-machines.mdx)
 - **never hunt for the stuck one** — every pane is marked working, blocked, or idle. when an agent stops and needs an answer, goat-herdr says so.
-- **agent-native** — agents drive herdr through the cli and socket api: they can spawn panes, prompt each other, and wait until another agent is genuinely blocked. [agent skill →](https://herdr.dev/docs/agent-skill/)
-- **runs what you already run** — claude code, codex, cursor, opencode, grok and the rest. herdr doesn't wrap or replace them; it owns their terminals. building an agent? [add herdr support →](https://herdr.dev/docs/add-herdr-support/)
+- **agent-native** — agents drive goat-herdr through the cli and socket api: they can spawn panes, prompt each other, and wait until another agent is genuinely blocked. [agent skill →](docs/next/website/src/content/docs/agent-skill.mdx)
+- **runs what you already run** — claude code, codex, cursor, opencode, grok and the rest. goat-herdr doesn't wrap or replace them; it owns their terminals. building an agent? [add goat-herdr support →](docs/next/website/src/content/docs/add-herdr-support.mdx)
 - **keyboard and mouse, both first-class** — tmux-style prefix keys *and* click, drag, split. pick per moment, not per tool.
-- **plugins** — extend panes and workflows. [browse the marketplace →](https://herdr.dev/plugins/)
+- **plugins** — extend panes and workflows; plugins written for herdr work unchanged. [plugins →](docs/next/website/src/content/docs/plugins.mdx) · [upstream marketplace →](https://herdr.dev/plugins/)
 - **one rust binary, no electron needed** — runs in whatever terminal you already use. an optional desktop app lives in [`gui/`](gui/).
 
 ---
@@ -68,6 +68,17 @@ Upstream features deferred for now:
 
 ## install
 
+### prebuilt packages
+
+Every [release](https://github.com/gluffis/goat-herdr/releases) has Debian packages for amd64 and arm64 (`goat-herdr` and the optional desktop app `goat-herdr-gui`) and macOS installers for Apple Silicon and Intel, with a `SHA256SUMS` file.
+
+```bash
+sudo apt install ./goat-herdr_*_amd64.deb ./goat-herdr-gui_*_amd64.deb   # Debian 13
+sudo installer -pkg goat-herdr-*-macos-arm64.pkg -target /               # macOS 12 or later
+```
+
+The macOS installer puts `goat-herdr` in `/usr/local/bin` and the desktop app in Applications. It is not signed with an Apple Developer ID, so double-clicking it needs one approval in System Settings › Privacy & Security; the [desktop app page](docs/next/website/src/content/docs/desktop-app.mdx) has the details.
+
 ### Debian package
 
 Build the package on the Debian machine you're installing on (amd64 or arm64):
@@ -92,13 +103,13 @@ then start it where the work lives:
 goat-herdr
 ```
 
-run your agents, split panes, walk away. `ctrl+b q` detaches, `goat-herdr` reattaches. [quick start →](https://herdr.dev/docs/quick-start/)
+run your agents, split panes, walk away. `ctrl+b q` detaches, `goat-herdr` reattaches. [quick start →](docs/next/website/src/content/docs/quick-start.mdx)
 
 ## docs
 
-Usage is the same as upstream herdr except for the command name: type `goat-herdr` wherever the upstream documentation says `herdr`. Fork-specific docs live in [`docs/next/website`](docs/next/website/src/content/docs) (for example the [install page](docs/next/website/src/content/docs/install.mdx)). Upstream documentation: [quick start](https://herdr.dev/docs/quick-start/) · [concepts](https://herdr.dev/docs/concepts/) · [supported agents](https://herdr.dev/docs/agents/) · [keyboard](https://herdr.dev/docs/keyboard/) · [configuration](https://herdr.dev/docs/configuration/) · [session state](https://herdr.dev/docs/session-state/) · [connecting machines](https://herdr.dev/docs/connecting-machines/) · [remote](https://herdr.dev/docs/persistence-remote/) · [integrations](https://herdr.dev/docs/integrations/) · [add herdr support to your agent](https://herdr.dev/docs/add-herdr-support/) · [plugins](https://herdr.dev/docs/plugins/) · [socket api](https://herdr.dev/docs/socket-api/)
+The documentation for this fork lives in [`docs/next/website`](docs/next/website/src/content/docs/index.mdx), in English and Japanese: [install](docs/next/website/src/content/docs/install.mdx) · [quick start](docs/next/website/src/content/docs/quick-start.mdx) · [concepts](docs/next/website/src/content/docs/concepts.mdx) · [supported agents](docs/next/website/src/content/docs/agents.mdx) · [keyboard](docs/next/website/src/content/docs/keyboard.mdx) · [configuration](docs/next/website/src/content/docs/configuration.mdx) · [session state](docs/next/website/src/content/docs/session-state.mdx) · [connecting machines](docs/next/website/src/content/docs/connecting-machines.mdx) · [remote](docs/next/website/src/content/docs/persistence-remote.mdx) · [desktop app](docs/next/website/src/content/docs/desktop-app.mdx) · [integrations](docs/next/website/src/content/docs/integrations.mdx) · [add goat-herdr support to your agent](docs/next/website/src/content/docs/add-herdr-support.mdx) · [plugins](docs/next/website/src/content/docs/plugins.mdx) · [cli reference](docs/next/website/src/content/docs/cli-reference.mdx) · [socket api](docs/next/website/src/content/docs/socket-api.mdx) · [troubleshooting](docs/next/website/src/content/docs/troubleshooting.mdx)
 
-Where this fork behaves differently, this README takes precedence.
+Usage matches upstream herdr apart from the command name and the differences listed above, so [herdr.dev/docs](https://herdr.dev/docs/) also applies if you type `goat-herdr` wherever it says `herdr`. Where they disagree, this fork's docs take precedence.
 
 ## development
 
