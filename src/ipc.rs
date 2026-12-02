@@ -8,6 +8,9 @@ use std::path::Path;
 use interprocess::local_socket::traits::Stream as _;
 
 pub(crate) type LocalListener = interprocess::local_socket::Listener;
+/// Mode for every socket this process listens on.
+#[cfg(unix)]
+const PRIVATE_SOCKET_MODE: libc::mode_t = 0o600;
 pub(crate) type LocalStream = interprocess::local_socket::Stream;
 #[cfg(unix)]
 type PrivateLocalListener = LocalListener;
@@ -101,11 +104,24 @@ pub(crate) fn bind_local_listener(path: &Path) -> io::Result<LocalListener> {
     {
         use interprocess::local_socket::{prelude::*, GenericFilePath, ListenerOptions};
 
-        let name = path.to_fs_name::<GenericFilePath>()?;
-        ListenerOptions::new()
-            .name(name)
-            .reclaim_name(false)
-            .create_sync()
+        use interprocess::os::unix::local_socket::ListenerOptionsExt as _;
+
+        // Owner-only from the moment the socket exists: interprocess fchmods
+        // it before bind, so no other user can connect between bind and the
+        // callers' restrict_socket_permissions. Platforms that cannot set the
+        // mode before bind (macOS) report Unsupported; there the 0700 socket
+        // directory from prepare_socket_path and the later chmod apply.
+        let options = || {
+            Ok::<_, io::Error>(
+                ListenerOptions::new()
+                    .name(path.to_fs_name::<GenericFilePath>()?)
+                    .reclaim_name(false),
+            )
+        };
+        match options()?.mode(PRIVATE_SOCKET_MODE).create_sync() {
+            Err(err) if err.kind() == io::ErrorKind::Unsupported => options()?.create_sync(),
+            result => result,
+        }
     }
 
     #[cfg(windows)]
@@ -130,7 +146,7 @@ pub(crate) fn prepare_socket_path(
     busy_message: impl FnOnce(&Path) -> String,
 ) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        create_socket_dir(parent)?;
     }
 
     if !path.exists() {
@@ -152,6 +168,24 @@ pub(crate) fn prepare_socket_path(
     }
 
     Ok(())
+}
+
+/// Creates missing socket directories owner-only. Existing directories are
+/// left as they are: they may be shared, like /tmp.
+fn create_socket_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+
+    #[cfg(windows)]
+    {
+        fs::create_dir_all(dir)
+    }
 }
 
 fn stale_socket_connect_error(kind: io::ErrorKind) -> bool {
@@ -390,6 +424,28 @@ mod tests {
             stale_socket_connect_error(io::ErrorKind::WouldBlock),
             cfg!(windows)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_listener_socket_and_new_directory_are_owner_only() {
+        let base = std::env::temp_dir().join(format!("herdr-ipc-mode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let path = base.join("nested").join("h.sock");
+
+        prepare_socket_path(&path, |_| "busy".to_string()).unwrap();
+        let _listener = bind_local_listener(&path).unwrap();
+
+        for dir in [base.as_path(), path.parent().unwrap()] {
+            assert_eq!(fs::metadata(dir).unwrap().mode() & 0o777, 0o700, "{dir:?}");
+        }
+        // Without restrict_socket_permissions: the mode must come from bind.
+        // macOS cannot set it before bind and keeps the umask's mode there.
+        if cfg!(target_os = "linux") {
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        }
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[cfg(windows)]
