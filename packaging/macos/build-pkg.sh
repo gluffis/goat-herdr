@@ -78,6 +78,10 @@ app="$work/app-root/goat-herdr.app"
 mv "$work/electron/Electron.app" "$app"
 resources="$app/Contents/Resources"
 rm -f "$resources/default_app.asar" "$resources/electron.icns"
+# Electron's licence and Chromium's third-party notices sit next to
+# Electron.app in the zip; keep them inside the app (before signing).
+cp "$work/electron/LICENSE" "$resources/LICENSE.electron"
+cp "$work/electron/LICENSES.chromium.html" "$resources/LICENSES.chromium.html"
 mkdir "$resources/app"
 cp -R gui/dist "$resources/app/dist"
 cat > "$resources/app/package.json" <<EOF

@@ -302,8 +302,11 @@ jobs:
           [ "$(lipo -archs "$app/Contents/MacOS/Electron")" = "$ARCH" ] || { echo "::error::the app is not $ARCH"; exit 1; }
           [ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION" ] \
             || { echo "::error::app version is not $VERSION"; exit 1; }
+          for notice in LICENSE.electron LICENSES.chromium.html; do
+            [ -s "$app/Contents/Resources/$notice" ] || { echo "::error::the app is missing $notice"; exit 1; }
+          done
           codesign --verify --deep --strict "$app"
-          echo "ok: $(basename "$pkg"): $ARCH command and app, version $VERSION, signature valid"
+          echo "ok: $(basename "$pkg"): $ARCH command and app, version $VERSION, licence notices, signature valid"
           [ "$ARCH" = "$(uname -m)" ] || { echo "not launching a $ARCH build on $(uname -m)"; exit 0; }
           out="$("$cli" --version)"
           case "$out" in *"$VERSION"*) ;; *) echo "::error::binary does not report $VERSION"; exit 1 ;; esac
