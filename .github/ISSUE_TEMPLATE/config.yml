@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Feature requests and ideas
-    url: https://github.com/herdrdev/herdr/discussions
-    about: Start a discussion for feature requests, ideas, behavior changes, and product direction.
-  - name: Questions and contribution proposals
-    url: https://github.com/herdrdev/herdr/discussions
-    about: Use discussions for questions, contribution proposals, and anything that is not a reproducible bug.
+  - name: Bugs that also happen in upstream herdr
+    url: https://github.com/herdrdev/herdr/issues
+    about: Report them to upstream herdr under its own rules, not here.
+  - name: Security problems
+    url: https://github.com/gluffis/goat-herdr/blob/master/SECURITY.md
+    about: Please report them privately, not in a public issue.

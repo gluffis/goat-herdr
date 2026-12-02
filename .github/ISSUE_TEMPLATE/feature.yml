@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest a change or a new feature for goat-herdr.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The problem or workflow, not only the solution.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like goat-herdr to do
+    validations:
+      required: false
