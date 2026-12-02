@@ -17,3 +17,14 @@ updates:
         update-types:
           - minor
           - patch
+  # Workflow actions are pinned to commit SHAs (the runners are self-hosted);
+  # this keeps the pins current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 1
+    groups:
+      github-actions:
+        patterns:
+          - "*"

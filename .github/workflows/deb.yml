@@ -26,7 +26,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       release: ${{ steps.v.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -81,7 +81,7 @@ jobs:
     runs-on: [self-hosted, Linux, "${{ matrix.runner }}"]
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # The runner service does not source a login profile, so rustup's
       # bin directory is not on PATH by default.
@@ -138,7 +138,7 @@ jobs:
           echo "$out"
           case "$out" in *"$VERSION"*) ;; *) echo "::error::binary does not report $VERSION"; exit 1 ;; esac
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: goat-herdr-deb-${{ matrix.arch }}
           path: target/debian/*.deb
@@ -157,10 +157,10 @@ jobs:
     runs-on: [self-hosted, Linux, "${{ matrix.runner }}"]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # The runners have no system Node.js; install a pinned one per job.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
 
@@ -224,7 +224,7 @@ jobs:
           grep -q '^-rwsr-xr-x .*/chrome-sandbox$' <<<"$listing" || { echo "::error::chrome-sandbox is not setuid"; exit 1; }
           echo "ok: $deb"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: goat-herdr-gui-deb-${{ matrix.arch }}
           path: target/debian/goat-herdr-gui_*.deb
@@ -240,7 +240,7 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Add cargo to PATH
         run: |
@@ -253,7 +253,7 @@ jobs:
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
           du -sh "$dir"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
 
@@ -329,7 +329,7 @@ jobs:
           cat app.log
           exit $status
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: goat-herdr-macos-${{ matrix.arch }}
           path: target/macos/*.pkg
@@ -345,7 +345,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           # goat-herdr-deb-<arch>, goat-herdr-gui-deb-<arch>, goat-herdr-macos-<arch>
           pattern: goat-herdr-*
@@ -358,7 +358,7 @@ jobs:
           shopt -s nullglob
           sha256sum *.deb *.pkg | tee SHA256SUMS
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ needs.version.outputs.version }}
           name: goat-herdr ${{ needs.version.outputs.version }}
