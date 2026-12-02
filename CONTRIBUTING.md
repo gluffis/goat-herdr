@@ -15,7 +15,7 @@ A good bug report says what you did, what you expected, what happened instead, a
 2. **Keep the change focused.** One problem per change; no unrelated refactors or formatting churn.
 3. **Follow the project rules** in [`AGENTS.md`](AGENTS.md): the performance rules for render and PTY paths, the client/server compatibility rules, the code conventions, and the naming rules that keep `HERDR_*` and other compatibility identifiers unchanged.
 4. **Test it.** Run `just check` (formatting, the full nextest suite, and maintenance scripts) and `cargo clippy --all-targets -- -D warnings`. Add or update tests that prove the change. Changes to terminal parsing, reflow, or replies must keep both the `crates/goat-vt` tests and the app's terminal tests passing.
-5. **Update the docs** when user-facing behavior changes: the README and its identical copy `docs/next/README.md`, and the English and Japanese pages in `docs/next/website/src/content/docs/`.
+5. **Update the docs** when user-facing behavior changes: the README and its identical copy `docs/next/README.md`, and the pages in `docs/next/website/src/content/docs/`.
 6. **Commit messages** are lowercase conventional commits (`fix: ...`, `feat: ...`, `docs: ...`), with no emojis and no AI co-author lines.
 
 ## Coding agents

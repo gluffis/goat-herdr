@@ -161,11 +161,9 @@ accounted size, so the scrollback budget holds the same lines.
 The README is the fork's front page; `docs/next/README.md` must stay identical
 to it because upstream release tooling copies it over `README.md`.
 
-Fork documentation lives in `docs/next/website/src/content/docs/` (English and
-Japanese). Keep both languages in step: `python3
-scripts/docs_translation_parity.py --docs-root docs/next/website/src/content/docs`
-must pass. `docs/versions/` and `docs/preview/` are upstream snapshots; leave
-them unchanged.
+Fork documentation lives in `docs/next/website/src/content/docs/` (English
+only). `docs/versions/` and `docs/preview/` are upstream snapshots; leave them
+unchanged.
 
 `skills/herdr/SKILL.md` is the agent skill printed by `goat-herdr --skill`;
 update it when CLI behavior that agents use changes.
