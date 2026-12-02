@@ -1,8 +1,12 @@
+import { useState } from "react";
+
 import type { EndpointKey, ShellSnapshot } from "../../shared/protocol";
 import { call } from "../api";
+import { InlineRename } from "./InlineRename";
 import { StatusDot } from "./Sidebar";
 
 export function TabBar({ endpoint, snapshot }: { endpoint: EndpointKey; snapshot: ShellSnapshot | null }) {
+  const [renaming, setRenaming] = useState<string | null>(null);
   if (!snapshot) return <div className="tabbar" />;
   const workspaceId = snapshot.focused_workspace_id;
   const tabs = snapshot.tabs.filter((tab) => tab.workspace_id === workspaceId);
@@ -21,7 +25,18 @@ export function TabBar({ endpoint, snapshot }: { endpoint: EndpointKey; snapshot
           }}
         >
           <StatusDot status={tab.agent_status} />
-          <span>{tab.label}</span>
+          {renaming === tab.tab_id ? (
+            <InlineRename
+              value={tab.label}
+              label={`Rename tab ${tab.label}`}
+              onCommit={(label) => void call(endpoint, "tab.rename", { tab_id: tab.tab_id, label })}
+              onDone={() => setRenaming(null)}
+            />
+          ) : (
+            <span title="Double-click to rename" onDoubleClick={() => setRenaming(tab.tab_id)}>
+              {tab.label}
+            </span>
+          )}
           {tab.zoomed && <span className="badge">zoom</span>}
           <button
             className="tab-close"

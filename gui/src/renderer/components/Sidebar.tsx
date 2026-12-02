@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { AgentStatus, EndpointKey, ServerInfo, ShellAgent, ShellSnapshot } from "../../shared/protocol";
 import { call, herdr } from "../api";
 import { store, type StoreState } from "../store";
+import { InlineRename } from "./InlineRename";
 
 const STATUS_LABEL: Record<ServerInfo["status"], string> = {
   connecting: "connecting",
@@ -41,12 +42,14 @@ function activate(endpoint: EndpointKey): void {
   herdr().setActive(endpoint);
 }
 
-function ServerMenu({ server, onClose }: { server: ServerInfo; onClose: () => void }) {
+function reportError(endpoint: EndpointKey, error: unknown): void {
+  store.handleBridge(endpoint, { type: "error", message: error instanceof Error ? error.message : String(error) });
+}
+
+function ServerMenu({ server, onClose, onRename }: { server: ServerInfo; onClose: () => void; onRename: () => void }) {
   const run = (action: () => Promise<void>) => {
     onClose();
-    action().catch((error: unknown) =>
-      store.handleBridge(server.key, { type: "error", message: error instanceof Error ? error.message : String(error) }),
-    );
+    action().catch((error: unknown) => reportError(server.key, error));
   };
   return (
     <div className="menu" role="menu" onMouseLeave={onClose}>
@@ -60,9 +63,8 @@ function ServerMenu({ server, onClose }: { server: ServerInfo; onClose: () => vo
           <button
             role="menuitem"
             onClick={() => {
-              const label = window.prompt("Server label", server.label);
-              if (label && label.trim()) run(() => herdr().renameServer(server.key, label));
-              else onClose();
+              onClose();
+              onRename();
             }}
           >
             Rename…
@@ -91,6 +93,8 @@ function ServerMenu({ server, onClose }: { server: ServerInfo; onClose: () => vo
 
 function ServerSection({ server, state }: { server: ServerInfo; state: StoreState }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [renamingServer, setRenamingServer] = useState(false);
+  const [renamingWorkspace, setRenamingWorkspace] = useState<string | null>(null);
   const endpoint = state.endpoints.get(server.key);
   const snapshot = server.status === "online" ? endpoint?.snapshot ?? null : null;
   const active = state.active === server.key;
@@ -99,15 +103,29 @@ function ServerSection({ server, state }: { server: ServerInfo; state: StoreStat
   return (
     <section className={`server ${active ? "server-active" : ""}`}>
       <header className="server-header">
-        <button className="server-title" onClick={() => activate(server.key)} title={server.target ?? "This computer"}>
-          <StatusDot status={server.status} />
-          <span className="server-label">{server.label}</span>
-          {server.kind === "ssh" && <span className="server-kind">ssh</span>}
-        </button>
+        {renamingServer ? (
+          <div className="server-title">
+            <StatusDot status={server.status} />
+            <InlineRename
+              value={server.label}
+              label={`Rename server ${server.label}`}
+              onCommit={(label) => herdr().renameServer(server.key, label).catch((error: unknown) => reportError(server.key, error))}
+              onDone={() => setRenamingServer(false)}
+            />
+          </div>
+        ) : (
+          <button className="server-title" onClick={() => activate(server.key)} title={server.target ?? "This computer"}>
+            <StatusDot status={server.status} />
+            <span className="server-label">{server.label}</span>
+            {server.kind === "ssh" && <span className="server-kind">ssh</span>}
+          </button>
+        )}
         <button className="icon" aria-label={`${server.label} options`} onClick={() => setMenuOpen((open) => !open)}>
           ⋯
         </button>
-        {menuOpen && <ServerMenu server={server} onClose={() => setMenuOpen(false)} />}
+        {menuOpen && (
+          <ServerMenu server={server} onClose={() => setMenuOpen(false)} onRename={() => setRenamingServer(true)} />
+        )}
       </header>
       {server.status !== "online" && (
         <p className={`server-status status-${server.status}`}>
@@ -121,18 +139,35 @@ function ServerSection({ server, state }: { server: ServerInfo; state: StoreStat
             const focused = active && workspace.workspace_id === snapshot.focused_workspace_id;
             return (
               <li key={workspace.workspace_id}>
-                <button
-                  className={`workspace ${focused ? "workspace-focused" : ""}`}
-                  onClick={() => {
-                    activate(server.key);
-                    void call(server.key, "workspace.focus", { workspace_id: workspace.workspace_id });
-                  }}
-                >
-                  <StatusDot status={workspace.agent_status} />
-                  <span className="workspace-number">{workspace.number}</span>
-                  <span className="workspace-label">{workspace.label}</span>
-                  {workspace.branch && <span className="branch">{workspace.branch}</span>}
-                </button>
+                {renamingWorkspace === workspace.workspace_id ? (
+                  <div className={`workspace ${focused ? "workspace-focused" : ""}`}>
+                    <StatusDot status={workspace.agent_status} />
+                    <span className="workspace-number">{workspace.number}</span>
+                    <InlineRename
+                      value={workspace.label}
+                      label={`Rename workspace ${workspace.label}`}
+                      onCommit={(label) =>
+                        void call(server.key, "workspace.rename", { workspace_id: workspace.workspace_id, label })
+                      }
+                      onDone={() => setRenamingWorkspace(null)}
+                    />
+                  </div>
+                ) : (
+                  <button
+                    className={`workspace ${focused ? "workspace-focused" : ""}`}
+                    title="Double-click to rename"
+                    onClick={() => {
+                      activate(server.key);
+                      void call(server.key, "workspace.focus", { workspace_id: workspace.workspace_id });
+                    }}
+                    onDoubleClick={() => setRenamingWorkspace(workspace.workspace_id)}
+                  >
+                    <StatusDot status={workspace.agent_status} />
+                    <span className="workspace-number">{workspace.number}</span>
+                    <span className="workspace-label">{workspace.label}</span>
+                    {workspace.branch && <span className="branch">{workspace.branch}</span>}
+                  </button>
+                )}
                 {(agents.get(workspace.workspace_id) ?? []).map((agent) => (
                   <button
                     key={agent.pane_id}
